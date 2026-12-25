@@ -4,17 +4,96 @@
  * developer's DATABASE_URL, RESEND_API_KEY or SEND_MODE can never leak in (guardrails 1 and 2).
  */
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { envUpdatesFor, mergeEnvFile, writeEnvFile } from "../src/cli/onboard.js";
 
 const run = promisify(execFile);
 const CLI = resolve("src/agent/folderScan.ts");
 const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+
+describe("CLIs read .env from the run folder", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "retail-mcp-dotenv-"));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  function runIn(entry: string, env: Record<string, string> = {}) {
+    return run(process.execPath, ["--import", TSX, resolve(entry)], {
+      cwd: dir,
+      env: { PATH: process.env["PATH"] ?? "", TMPDIR: dir, ...env },
+    });
+  }
+
+  it("scans with only what onboarding saved, and the shell still wins", async () => {
+    // "#" in a folder name must survive the write/read round trip.
+    const watch = join(dir, "Store #2", "watch");
+    await mkdir(watch, { recursive: true });
+    await writeFile(
+      join(watch, "inventory.csv"),
+      "store,product,sku,stock_qty\nMain Store,Piattos,SKU-CHIPS,1\n",
+      "utf8",
+    );
+    const content = mergeEnvFile("RETAIL_MCP_DATA_DIR=\nSCM_RECEIPTS_DIR=\n", {
+      ...envUpdatesFor({
+        mode: "branch",
+        storeName: "Main Store",
+        watchDir: watch,
+        snapshotDir: join(dir, "Store #2", "snapshot"),
+        defaultLowStockThreshold: 5,
+        recipient: "owner@example.com",
+        businessTimezone: "Asia/Manila",
+      }),
+      // Live in the file alone must not send: --confirm is still required (guardrail 1).
+      SEND_MODE: "live",
+    });
+    await writeEnvFile(join(dir, ".env"), content);
+
+    const { stdout } = await runIn("src/agent/folderScan.ts");
+    expect(stdout).toContain("Piattos");
+    expect(stdout).toContain("status=dry_run");
+
+    await expect(
+      runIn("src/agent/folderScan.ts", { CSV_WATCH_DIR: join(dir, "elsewhere") }),
+    ).rejects.toMatchObject({ stderr: expect.stringContaining("elsewhere") as string });
+  }, 60_000);
+
+  it("the MCP server ignores a settings file without CSV_MODE (another project's)", async () => {
+    await writeFile(join(dir, ".env"), "BUSINESS_TIMEZONE=Asia/Manila\n", "utf8");
+    await expect(runIn("src/server.ts")).rejects.toMatchObject({
+      stderr: expect.stringContaining("BUSINESS_TIMEZONE is not set") as string,
+    });
+  }, 60_000);
+
+  // An unreadable file (here: a symlink loop) proves each bin loads it, without touching DB or
+  // network.
+  it.each([
+    "src/agent/folderScan.ts",
+    "src/agent/reorder.ts",
+    "src/cli/migrate.ts",
+    "src/server.ts",
+  ])(
+    "%s loads .env on startup",
+    async (entry) => {
+      await symlink(".env", join(dir, ".env"));
+      await expect(runIn(entry)).rejects.toMatchObject({
+        code: 1,
+        stderr: expect.stringContaining("Could not read .env") as string,
+      });
+    },
+    60_000,
+  );
+});
 
 describe("retail-mcp-scan CLI without a Resend key", () => {
   let dir: string;

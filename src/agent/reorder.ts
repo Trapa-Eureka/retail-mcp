@@ -35,6 +35,7 @@ import type {
 } from "../core/types.js";
 import { createClaudeSummarizer } from "../adapters/claudeSummarizer.js";
 import { createLoyverseClientFromEnv } from "../adapters/loyverseClient.js";
+import { runCli } from "../adapters/loadEnvFile.js";
 import { isMainModule } from "../adapters/mainModule.js";
 import { createResendEmailProvider } from "../adapters/resendProvider.js";
 import { logStructured } from "../adapters/structuredLog.js";
@@ -538,7 +539,7 @@ async function main(): Promise<void> {
 }
 
 if (isMainModule(import.meta.url)) {
-  main().catch((err: unknown) => {
+  runCli(main).catch((err: unknown) => {
     console.error(err instanceof Error ? err.message : err);
     process.exitCode = 1;
   });

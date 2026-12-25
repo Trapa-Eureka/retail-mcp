@@ -212,6 +212,10 @@ describe("business timezone question", () => {
     );
   });
 
+  it("reads an `export` line the way the CLIs do", () => {
+    expect(existingTimezone("export BUSINESS_TIMEZONE=Asia/Manila\n")).toBe("Asia/Manila");
+  });
+
   it("an existing value is kept, with quotes and comments removed; an invalid one is ignored", () => {
     expect(existingTimezone('BUSINESS_TIMEZONE="Asia/Seoul" # store\n')).toBe("Asia/Seoul");
     expect(existingTimezone("BUSINESS_TIMEZONE=Nowhere/City\n")).toBeUndefined();

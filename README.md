@@ -56,7 +56,7 @@ The questions come in this order.
 8. **Resend API key (optional)** — you can skip this with Enter for now (preview only). You fill it in at step 5. If you enter a key, the sender address is asked next.
 9. **Business timezone** — the store's timezone, e.g. `Asia/Manila`. Press Enter to take the value shown as the default. It is saved as `BUSINESS_TIMEZONE`.
 
-When finished, `.env` (settings, readable only by you) is created in the current folder and `template-example.csv` (an example inventory file) in the watch folder.
+When finished, `.env` (settings, readable only by you) is created in the current folder and `template-example.csv` (an example inventory file) in the watch folder. The commands read that settings file from the folder you run them in; a variable already set in your shell takes precedence over it. (The MCP server `retail-mcp` reads it only when it contains `CSV_MODE`, so that an unrelated project's file is never picked up.)
 
 ### 3. Fill In the Inventory File
 
@@ -156,7 +156,7 @@ cd ~/retail-mcp
 claude mcp add retail-mcp --scope project --env BUSINESS_TIMEZONE=Asia/Manila -- retail-mcp
 ```
 
-Replace `Asia/Manila` with the `BUSINESS_TIMEZONE` value in `.env`; the server does not start without it. The server reads its settings from the environment, so if you use an external database, pass `DATABASE_URL` with another `--env` too (otherwise it opens the empty embedded one). In that case leave out `--scope project`: that scope writes the values into `.mcp.json`, a file meant to be committed and shared, and the connection string is a secret.
+Replace `Asia/Manila` with the `BUSINESS_TIMEZONE` value in `.env`; the server does not start without it. A server started in this folder also reads `.env` (when it contains `CSV_MODE`), but if your client starts it somewhere else it only sees the environment — so if you use an external database, pass `DATABASE_URL` with another `--env` too (otherwise it opens the empty embedded one). In that case leave out `--scope project`: that scope writes the values into `.mcp.json`, a file meant to be committed and shared, and the connection string is a secret.
 
 The query tools are read-only. `sync_now`, which writes data, and `explore_sql`, which runs arbitrary SQL, are disabled by default; the conditions for enabling them and the risks are in "Operations Details" below and in `docs/DESIGN.md` §12.4.
 

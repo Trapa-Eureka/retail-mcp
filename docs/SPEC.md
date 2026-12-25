@@ -316,7 +316,7 @@ The SQL this tool executes is not a fixed query but **arbitrary text supplied by
 
 > **Correction (2026-09-03, T30, see §18)**: The statement above that "this safety holds even if the executing DB role has write privileges" **was limited to table/sequence writes** — the 005 adversarial review demonstrated that session side effects such as advisory locks and `set_config()` overrides are not blocked by `BEGIN READ ONLY`. §18 reconfirms the policy and adds a function-name blocklist to `sqlValidator.ts` — details in §18 "Tightened explore_sql allow conditions".
 
-The result row limit is applied by wrapping the user's SQL in a subquery from the outside, without parsing or rewriting it (`select * from (<validated SQL>) as t limit $1`) — LIMIT is a bound parameter, and `statement_timeout` is bound as a parameter via `set_config()`, so neither value is interpolated directly into SQL text.
+The result row limit is applied by wrapping the user's SQL in a subquery from the outside, without parsing or rewriting it (`select * from (<validated SQL>) as t limit $1`, with the validated SQL on its own lines so that a trailing `--` comment cannot swallow the closing parenthesis; one trailing semicolon is removed even when comments follow it) — LIMIT is a bound parameter, and `statement_timeout` is bound as a parameter via `set_config()`, so neither value is interpolated directly into SQL text.
 
 ### Known limitation — PGlite does not enforce statement_timeout
 

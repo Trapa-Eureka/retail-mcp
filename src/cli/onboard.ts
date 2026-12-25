@@ -15,9 +15,11 @@
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { writeFileAtomic } from "../adapters/atomicFile.js";
 import { isMainModule } from "../adapters/mainModule.js";
+import { formatEnvValue, parseEnvFile } from "../core/envFile.js";
 import { exportSnapshotCsv } from "../core/snapshotExport.js";
 
 export type AskFn = (question: string) => Promise<string>;
@@ -71,15 +73,11 @@ function isValidTimezone(zone: string): boolean {
   }
 }
 
-/** The BUSINESS_TIMEZONE already in `.env`, without quotes or a trailing comment. */
+/** The valid BUSINESS_TIMEZONE already in `.env`, if any. */
 export function existingTimezone(envContent: string): string | undefined {
-  const matches = [...envContent.matchAll(/^BUSINESS_TIMEZONE=(.*)$/gm)];
-  const value = matches
-    .at(-1)?.[1]
-    ?.replace(/\s+#.*$/, "")
-    .trim()
-    .replace(/^(["'])(.*)\1$/, "$2");
-  return value !== undefined && value !== "" && isValidTimezone(value) ? value : undefined;
+  // Read it the way the CLIs load it (`export ` prefix, quotes, comments, last line wins).
+  const value = parseEnvFile(envContent)["BUSINESS_TIMEZONE"];
+  return value !== undefined && isValidTimezone(value) ? value : undefined;
 }
 
 /**
@@ -150,6 +148,11 @@ export interface ConsolidatedOnboardAnswers {
 
 export type OnboardAnswers = BranchOnboardAnswers | ConsolidatedOnboardAnswers;
 
+/** Saved values never go through a shell, so a leading `~` has to be expanded here. */
+async function askFolder(ask: AskFn, question: string): Promise<string> {
+  return (await askRequired(ask, question)).replace(/^~(?=$|\/)/, () => homedir());
+}
+
 export async function collectOnboardAnswers(
   ask: AskFn,
   currentTimezone?: string,
@@ -166,7 +169,7 @@ export async function collectOnboardAnswers(
   const databaseUrl = databaseUrlRaw.trim() === "" ? undefined : databaseUrlRaw.trim();
 
   if (mode === "consolidated") {
-    const collectDir = await askRequired(
+    const collectDir = await askFolder(
       ask,
       "Path of the collection folder where branch snapshots arrive?",
     );
@@ -185,10 +188,10 @@ export async function collectOnboardAnswers(
     DEFAULT_EXAMPLE_STORE_NAME,
   );
 
-  const watchDir = await askRequired(ask, "Path of the folder to watch for CSV/Excel files?");
+  const watchDir = await askFolder(ask, "Path of the folder to watch for CSV/Excel files?");
   let snapshotDir: string;
   for (;;) {
-    snapshotDir = await askRequired(
+    snapshotDir = await askFolder(
       ask,
       "Path of the folder to save snapshot CSVs to (must differ from the watched folder)?",
     );
@@ -272,7 +275,7 @@ export function mergeEnvFile(
     if (!(key in updates)) return line;
     keysHandled.add(key);
     const value = updates[key];
-    return value === undefined ? line : `${key}=${value}`;
+    return value === undefined ? line : `${key}=${formatEnvValue(value)}`;
   });
 
   const toAppend = Object.entries(updates).filter(
@@ -282,7 +285,7 @@ export function mergeEnvFile(
 
   const isBlankFile = updatedLines.length === 1 && updatedLines[0] === "";
   const header = isBlankFile ? [] : updatedLines;
-  const appendedLines = toAppend.map(([key, value]) => `${key}=${value}`);
+  const appendedLines = toAppend.map(([key, value]) => `${key}=${formatEnvValue(value)}`);
   return (
     [
       ...header,

@@ -37,6 +37,27 @@ describe("createExploreSqlExecutor (explore_sql, TASKS T27, guardrail 4 exceptio
     expect(result.truncated).toBe(false);
   });
 
+  it.each([
+    "select id from stores order by id -- memo",
+    "select id from stores order by id; -- memo",
+    "select id from stores order by id -- memo;",
+    "select id from stores order by id;\n-- memo",
+    "select id from stores order by id; /* memo */",
+    "-- memo\r\nselect id from stores order by id ;  -- a; b\r\n/* c */",
+    "select id from stores where name <> '-- not a comment' order by id; -- memo",
+  ])("runs a query with a trailing comment or semicolon: %j", async (sql) => {
+    const result = await executor.execute(sql, { limit: 1 });
+    expect(result.columns).toEqual(["id"]);
+    expect(result.rowCount).toBe(1);
+    expect(result.truncated).toBe(true);
+  });
+
+  it("still rejects a second statement hidden after a comment", async () => {
+    await expect(executor.execute("select 1; -- memo\nselect 2")).rejects.toThrow(
+      /single SQL statement/,
+    );
+  });
+
   it("truncates when there are more results than limit and returns truncated=true", async () => {
     const result = await executor.execute("select * from stores order by id", { limit: 1 });
     expect(result.rowCount).toBe(1);

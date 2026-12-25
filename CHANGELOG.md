@@ -11,6 +11,8 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 - On a CSV/Excel-only database, queries and the reorder report use the file scan time as `data_last_synced_at` instead of warning that receipts/inventory were never synced. A stale warning names the store whose scans stopped or whose file has not changed for longer than `STALE_THRESHOLD_HOURS`. Run one scan after upgrading to record it. The snapshot CSV now carries its source file's modification time.
 - A failure to process the SCM receipts file is now sent by email even when nothing is low on stock, and `retail-mcp-scan` exits with code 1.
 - Onboarding asks for the business timezone and saves `BUSINESS_TIMEZONE`; the README's `claude mcp add` command passes it to the MCP server.
+- `retail-mcp-scan`, `retail-mcp-reorder`, `retail-mcp-migrate` and `retail-mcp` now read `.env` from the folder they run in (the MCP server only if the file contains `CSV_MODE`), so the settings saved by onboarding take effect (before, the scan stopped with "CSV_WATCH_DIR is not set"). Variables already set in the environment take precedence, and empty `KEY=` lines count as unset. Onboarding also expands a leading `~` in folder answers. Note: if your settings file already has `SEND_MODE=live` and your cron line passes `--confirm`, real email can now be sent.
+- `explore_sql` now runs queries that end in a `--` comment, or in a semicolon followed by a comment. Before, they failed with a syntax error.
 - XLSX inventory files whose `store`, `product` or `sku` cells are numbers (for example a typed barcode) are now read. Before, the whole file was rejected with "… is a required column", so no alert was produced. Leading zeros shown by a zero-padded number format are kept.
 
 ### Security
