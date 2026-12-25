@@ -171,6 +171,7 @@ export async function sellThroughTool(
     ["receipts", "inventory"],
     deps.clock.now(),
     deps.staleThresholdHours ?? DEFAULT_STALE_THRESHOLD_HOURS,
+    input.storeId,
   );
 
   return {
@@ -267,6 +268,7 @@ export async function inventoryStatusTool(
     ["inventory"],
     deps.clock.now(),
     deps.staleThresholdHours ?? DEFAULT_STALE_THRESHOLD_HOURS,
+    input.storeId,
   );
 
   return {
@@ -365,6 +367,7 @@ export async function stockoutRiskTool(
     ["receipts", "inventory"],
     deps.clock.now(),
     deps.staleThresholdHours ?? DEFAULT_STALE_THRESHOLD_HOURS,
+    input.storeId,
   );
 
   return {

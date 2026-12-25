@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Onboarding CLI (`npm run onboard`, TASKS T21) — asks for the branch/HQ mode, the watched
- * folder path, the low-stock threshold and recipient email, and the warehouse choice
- * (embedded by default / `DATABASE_URL` optional), saves them to `.env`, and in branch mode
+ * folder path, the low-stock threshold and recipient email, the warehouse choice
+ * (embedded by default / `DATABASE_URL` optional) and the business timezone, saves them to `.env`, and in branch mode
  * creates an example CSV in the SPEC §12 fixed template inside the watched folder.
  *
  * npm package `bin` (TASKS T29, DESIGN §12.1) — `package.json.bin["retail-mcp-onboard"]`
@@ -62,6 +62,58 @@ function isLikelyEmail(s: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
 }
 
+function isValidTimezone(zone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The BUSINESS_TIMEZONE already in `.env`, without quotes or a trailing comment. */
+export function existingTimezone(envContent: string): string | undefined {
+  const matches = [...envContent.matchAll(/^BUSINESS_TIMEZONE=(.*)$/gm)];
+  const value = matches
+    .at(-1)?.[1]
+    ?.replace(/\s+#.*$/, "")
+    .trim()
+    .replace(/^(["'])(.*)\1$/, "$2");
+  return value !== undefined && value !== "" && isValidTimezone(value) ? value : undefined;
+}
+
+/**
+ * Asked last so that a piped script without an answer for it gets the default. The MCP server and
+ * the reorder report refuse to start without BUSINESS_TIMEZONE.
+ */
+async function askTimezone(
+  ask: AskFn,
+  current: string | undefined,
+  maxAttempts = 3,
+): Promise<string> {
+  // Undefined when the system timezone setting (TZ) is not one Intl knows.
+  const machine = Intl.DateTimeFormat().resolvedOptions().timeZone as string | undefined;
+  const fallback = current ?? machine;
+  const question = "Business timezone of the store, e.g. Asia/Manila";
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const answer =
+      fallback === undefined
+        ? (await ask(question)).trim()
+        : await askWithDefault(
+            ask,
+            `${question} (this computer: ${machine ?? "unknown"})`,
+            fallback,
+          );
+    if (isValidTimezone(answer)) return answer;
+    if (attempt < maxAttempts) {
+      console.log(`"${answer}" is not a known timezone — use a name such as Asia/Manila.`);
+    }
+  }
+  throw new Error(
+    `No valid business timezone was received after ${maxAttempts} attempts. Use an IANA name such as Asia/Manila and run again.`,
+  );
+}
+
 // ── Answer collection (pure logic — only ask() is injected) ─────────────────
 
 export interface BranchOnboardAnswers {
@@ -86,17 +138,22 @@ export interface BranchOnboardAnswers {
    */
   resendApiKey?: string;
   mailFrom?: string;
+  businessTimezone: string;
 }
 
 export interface ConsolidatedOnboardAnswers {
   mode: "consolidated";
   collectDir: string;
   databaseUrl?: string;
+  businessTimezone: string;
 }
 
 export type OnboardAnswers = BranchOnboardAnswers | ConsolidatedOnboardAnswers;
 
-export async function collectOnboardAnswers(ask: AskFn): Promise<OnboardAnswers> {
+export async function collectOnboardAnswers(
+  ask: AskFn,
+  currentTimezone?: string,
+): Promise<OnboardAnswers> {
   const mode = await askChoice(
     ask,
     "Select the connection mode — branch (a store, watches its inventory file directly) / consolidated (HQ, collects branch snapshots)",
@@ -113,7 +170,13 @@ export async function collectOnboardAnswers(ask: AskFn): Promise<OnboardAnswers>
       ask,
       "Path of the collection folder where branch snapshots arrive?",
     );
-    return { mode, collectDir, ...(databaseUrl !== undefined ? { databaseUrl } : {}) };
+    const businessTimezone = await askTimezone(ask, currentTimezone);
+    return {
+      mode,
+      collectDir,
+      businessTimezone,
+      ...(databaseUrl !== undefined ? { databaseUrl } : {}),
+    };
   }
 
   const storeName = await askWithDefault(
@@ -176,8 +239,11 @@ export async function collectOnboardAnswers(ask: AskFn): Promise<OnboardAnswers>
     }
   }
 
+  const businessTimezone = await askTimezone(ask, currentTimezone);
+
   return {
     mode,
+    businessTimezone,
     storeName,
     watchDir,
     snapshotDir,
@@ -232,6 +298,7 @@ export function envUpdatesFor(answers: OnboardAnswers): Record<string, string | 
   const shared: Record<string, string | undefined> = {
     CSV_MODE: answers.mode,
     DATABASE_URL: answers.databaseUrl,
+    BUSINESS_TIMEZONE: answers.businessTimezone,
   };
   if (answers.mode === "consolidated") {
     return { ...shared, CSV_COLLECT_DIR: answers.collectDir };
@@ -334,9 +401,8 @@ async function main(): Promise<void> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     const ask = createReadlineAsk(rl);
-    const answers = await collectOnboardAnswers(ask);
-
     const existingEnv = await readExistingEnv();
+    const answers = await collectOnboardAnswers(ask, existingTimezone(existingEnv));
     const merged = mergeEnvFile(existingEnv, envUpdatesFor(answers));
     await writeEnvFile(ENV_PATH, merged);
     console.log(`Settings saved to ${ENV_PATH} (permissions 0600).`);

@@ -412,6 +412,50 @@ describe("runFolderScan — SCM receipts absorption + stock consistency verifica
     ]);
   });
 
+  it("an SCM failure is reported by email even with no low stock, once per distinct failure", async () => {
+    const { warehouse } = await makeWarehouse();
+    await writeFile(
+      join(watchDir, "inventory.csv"),
+      "store,product,sku,stock_qty\nMain Store,Water 500ml,SKU-WATER,100\n",
+      "utf8",
+    );
+    const scmDir = join(dir, "scm-broken");
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(scmDir);
+    await writeFile(join(scmDir, "receipts.csv"), "wrong,columns\n1,2\n", "utf8");
+    const notificationProvider = createMockNotificationProvider();
+    const scan = (runId: string) =>
+      runFolderScan(
+        { warehouse, clock: createFixedClock(NOW_ISO), notificationProvider },
+        {
+          watchDir,
+          snapshotDir,
+          scmReceiptsDir: scmDir,
+          sendMode: "live",
+          confirm: true,
+          recipient: "owner@example.com",
+          runId,
+        },
+      );
+
+    const first = await scan("scm-1");
+    expect(first.alertCount).toBe(0);
+    expect(first.scmStatus.kind).toBe("failed");
+    expect(first.status).toBe("sent");
+    expect(notificationProvider.sent[0]?.subject).toBe("Alert — SCM processing failed");
+    expect(notificationProvider.sent[0]?.text).toMatch(/^Folder scan problem/);
+    expect(notificationProvider.sent[0]?.text).toContain("[SCM processing failed]");
+
+    // The same failure on the same file is not repeated within the digest window…
+    expect((await scan("scm-2")).status).toBe("unchanged");
+
+    // …but a different failure is.
+    await rm(scmDir, { recursive: true });
+    await writeFile(scmDir, "not a folder", "utf8");
+    expect((await scan("scm-3")).status).toBe("sent");
+    expect(notificationProvider.sent).toHaveLength(2);
+  });
+
   it("with an inventory file containing several stores it throws a clear error without scmReceiptsStoreId", async () => {
     const { warehouse } = await makeWarehouse();
     await writeFile(
