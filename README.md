@@ -53,7 +53,8 @@ The questions come in this order.
 5. **Snapshot folder** — the folder where the tool writes its result files. It must be a **different** folder from the watch folder. Example: `~/retail-mcp/snapshot`.
 6. **Default low-stock threshold** — products with no sales history are flagged when their stock is at or below this quantity. If unsure, press Enter (default 5).
 7. **Email to receive alerts** — your own address.
-8. **Resend API key (optional)** — you can skip this with Enter for now (preview only). You fill it in at step 5.
+8. **Resend API key (optional)** — you can skip this with Enter for now (preview only). You fill it in at step 5. If you enter a key, the sender address is asked next.
+9. **Business timezone** — the store's timezone, e.g. `Asia/Manila`. Press Enter to take the value shown as the default. It is saved as `BUSINESS_TIMEZONE`.
 
 When finished, `.env` (settings, readable only by you) is created in the current folder and `template-example.csv` (an example inventory file) in the watch folder.
 
@@ -111,7 +112,7 @@ Register one line in cron on macOS/Linux (`crontab -e` opens an editor). An exam
 - `cd ~/retail-mcp` matters — it must run in the folder set up in step 2 to use the same settings and data.
 - If the file has not changed, the same alert is not sent again within 22 hours. A daily run therefore sends **one alert per day** even when the file stays the same, so that you can tell when it has "silently stopped". (If one day's run is delayed by more than 2 hours, for example because the computer was asleep, the next on-time run may skip that day.)
 - Running it more often (e.g. hourly) does not send the same alert on every run: an unchanged file is sent about once every 22 hours.
-- When a run finishes it returns exit code `0`; if it stops due to an unhandled error, `1`. The log file (`scan.log`) contains, alongside the human-readable lines, one JSON line (`{"event":"folder_scan_completed", ...}`) that other tools can read.
+- When a run finishes it returns exit code `0`; if it stops due to an unhandled error, or the receipts (SCM) file could not be processed, `1`. A receipts failure is also reported by email, even when nothing is low on stock. The log file (`scan.log`) contains, alongside the human-readable lines, one JSON line (`{"event":"folder_scan_completed", ...}`) that other tools can read.
 
 ### Where Data and Settings Live
 
@@ -152,8 +153,10 @@ The installed `retail-mcp` command is an MCP server. Connect it to Claude Code f
 
 ```bash
 cd ~/retail-mcp
-claude mcp add retail-mcp --scope project -- retail-mcp
+claude mcp add retail-mcp --scope project --env BUSINESS_TIMEZONE=Asia/Manila -- retail-mcp
 ```
+
+Replace `Asia/Manila` with the `BUSINESS_TIMEZONE` value in `.env`; the server does not start without it. The server reads its settings from the environment, so if you use an external database, pass `DATABASE_URL` with another `--env` too (otherwise it opens the empty embedded one). In that case leave out `--scope project`: that scope writes the values into `.mcp.json`, a file meant to be committed and shared, and the connection string is a secret.
 
 The query tools are read-only. `sync_now`, which writes data, and `explore_sql`, which runs arbitrary SQL, are disabled by default; the conditions for enabling them and the risks are in "Operations Details" below and in `docs/DESIGN.md` §12.4.
 

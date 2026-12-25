@@ -6,12 +6,14 @@ import {
   buildExampleTemplateCsv,
   collectOnboardAnswers,
   envUpdatesFor,
+  existingTimezone,
   mergeEnvFile,
   writeEnvFile,
   type AskFn,
   type OnboardAnswers,
 } from "../src/cli/onboard.js";
 import { parseCsvRow } from "../src/core/csvSchema.js";
+import { resolveServerConfig } from "../src/server.js";
 import { runFolderScan } from "../src/agent/folderScan.js";
 import { createTestWarehouse } from "../src/mocks/pglite.js";
 import { createPgWarehouse, createPgliteConnectionProvider } from "../src/adapters/pgWarehouse.js";
@@ -40,6 +42,7 @@ describe("collectOnboardAnswers", () => {
       "10", // threshold
       "owner@example.com", // recipient
       "", // Resend API key empty → sending settings skipped (sender address is not asked)
+      "Asia/Manila", // business timezone
     ]);
     const answers = await collectOnboardAnswers(ask);
     expect(answers).toEqual({
@@ -49,6 +52,7 @@ describe("collectOnboardAnswers", () => {
       snapshotDir: "/tmp/snapshot",
       defaultLowStockThreshold: 10,
       recipient: "owner@example.com",
+      businessTimezone: "Asia/Manila",
     });
   });
 
@@ -65,6 +69,7 @@ describe("collectOnboardAnswers", () => {
       key, // Resend API key
       "not-an-email", // malformed sender address → re-asked
       "alerts@example.com", // valid sender address
+      "", // timezone → default
     ]);
     const answers = (await collectOnboardAnswers(ask)) as Extract<
       OnboardAnswers,
@@ -89,6 +94,7 @@ describe("collectOnboardAnswers", () => {
       "5",
       "owner@example.com",
       "",
+      "", // timezone → default
     ]);
     const answers = await collectOnboardAnswers(ask);
     const updates = envUpdatesFor(answers);
@@ -101,13 +107,15 @@ describe("collectOnboardAnswers", () => {
   });
 
   it("HQ mode — DATABASE_URL is included in answers when given", async () => {
-    const ask = scriptedAsk(["consolidated", "postgres://x", "/tmp/collect"]);
-    const answers = await collectOnboardAnswers(ask);
+    const ask = scriptedAsk(["consolidated", "postgres://x", "/tmp/collect", ""]);
+    const answers = await collectOnboardAnswers(ask, "Europe/Paris");
     expect(answers).toEqual({
       mode: "consolidated",
       collectDir: "/tmp/collect",
       databaseUrl: "postgres://x",
+      businessTimezone: "Europe/Paris",
     });
+    expect(envUpdatesFor(answers)["BUSINESS_TIMEZONE"]).toBe("Europe/Paris");
   });
 
   it("uses the default of 5 when the threshold is left empty", async () => {
@@ -120,6 +128,7 @@ describe("collectOnboardAnswers", () => {
       "", // threshold empty → default
       "owner@example.com",
       "", // sending settings skipped
+      "", // timezone → default
     ]);
     const answers = (await collectOnboardAnswers(ask)) as Extract<
       OnboardAnswers,
@@ -144,6 +153,7 @@ describe("collectOnboardAnswers", () => {
       "5",
       "owner@example.com",
       "", // sending settings skipped
+      "", // timezone → default
     ]);
     const answers = (await collectOnboardAnswers(ask)) as Extract<
       OnboardAnswers,
@@ -164,6 +174,7 @@ describe("collectOnboardAnswers", () => {
       "not-an-email", // malformed — triggers re-ask
       "owner@example.com", // valid re-answer
       "", // sending settings skipped
+      "", // timezone → default
     ]);
     const answers = (await collectOnboardAnswers(ask)) as Extract<
       OnboardAnswers,
@@ -175,6 +186,37 @@ describe("collectOnboardAnswers", () => {
   it("throws a clear error when a required value is left blank repeatedly", async () => {
     const ask = scriptedAsk(["branch", "", "", "", "", ""]);
     await expect(collectOnboardAnswers(ask)).rejects.toThrow(/No value was received/);
+  });
+});
+
+describe("business timezone question", () => {
+  const branch = ["branch", "", "", "/tmp/w", "/tmp/s", "5", "owner@example.com", ""];
+
+  it("an empty answer saves this computer's timezone, so the MCP server can start", async () => {
+    const answers = await collectOnboardAnswers(scriptedAsk([...branch, ""]));
+    const env = mergeEnvFile("", envUpdatesFor(answers));
+    const machine = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    expect(env).toContain(`BUSINESS_TIMEZONE=${machine}\n`);
+    expect(resolveServerConfig({ BUSINESS_TIMEZONE: existingTimezone(env) }).businessTimezone).toBe(
+      machine,
+    );
+  });
+
+  it("re-asks for an unknown timezone and gives up after three", async () => {
+    const answers = await collectOnboardAnswers(
+      scriptedAsk([...branch, "Manila time", "Asia/Manila"]),
+    );
+    expect(answers.businessTimezone).toBe("Asia/Manila");
+    await expect(collectOnboardAnswers(scriptedAsk([...branch, "x", "y", "z"]))).rejects.toThrow(
+      /business timezone/,
+    );
+  });
+
+  it("an existing value is kept, with quotes and comments removed; an invalid one is ignored", () => {
+    expect(existingTimezone('BUSINESS_TIMEZONE="Asia/Seoul" # store\n')).toBe("Asia/Seoul");
+    expect(existingTimezone("BUSINESS_TIMEZONE=Nowhere/City\n")).toBeUndefined();
+    expect(existingTimezone("BUSINESS_TIMEZONE=\n")).toBeUndefined();
+    expect(existingTimezone("")).toBeUndefined();
   });
 });
 
@@ -291,6 +333,7 @@ describe("T18 (runFolderScan) starts as is from the onboarding result", () => {
       "5",
       "owner@example.com",
       "", // sending settings skipped
+      "", // timezone → default
     ]);
     const answers = await collectOnboardAnswers(ask);
     const updates = envUpdatesFor(answers);

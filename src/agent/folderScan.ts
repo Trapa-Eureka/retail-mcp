@@ -25,7 +25,7 @@
  * for agent:reorder.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, stat } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, utimes } from "node:fs/promises";
 import path from "node:path";
 import { parse as parseCsvText } from "csv-parse/sync";
 import { parseNamedArg } from "../core/cliArgs.js";
@@ -38,6 +38,7 @@ import {
   type CsvMetricsOptions,
   type StockReconciliationRow,
 } from "../core/metrics.js";
+import { CSV_STORE_RESOURCE_PREFIX } from "../core/freshness.js";
 import { mapScmRowsToPurchaseReceipts } from "../core/scmSchema.js";
 import { exportSnapshotCsv } from "../core/snapshotExport.js";
 import type {
@@ -206,9 +207,9 @@ function renderAlertText(
   sourceFile: string,
   now: Date,
 ): string {
-  const lines: string[] = [
-    `Low stock alert — scanned at ${now.toISOString()} (source: ${sourceFile})`,
-  ];
+  const title =
+    alerts.length === 0 && reconciliation.length === 0 ? "Folder scan problem" : "Low stock alert";
+  const lines: string[] = [`${title} — scanned at ${now.toISOString()} (source: ${sourceFile})`];
 
   const byStore = new Map<string, FolderScanAlertItem[]>();
   for (const a of alerts) {
@@ -512,6 +513,22 @@ export interface FolderScanResult {
   scmStatus: ScmStatus;
 }
 
+/** Records when each store's data was last loaded from a file (read by core/freshness.ts). */
+async function recordStoreScans(
+  tx: Warehouse,
+  stores: StoreRow[],
+  fileModifiedAt: Date,
+  now: Date,
+): Promise<void> {
+  for (const store of stores) {
+    await tx.setCursor(
+      `${CSV_STORE_RESOURCE_PREFIX}${store.id}`,
+      fileModifiedAt.toISOString(),
+      now,
+    );
+  }
+}
+
 // ── Daily digest watermark (TASKS T31, DATA-003) ─────────────────────────
 //
 // "If the file has not changed, do not resend no matter how many times cron runs, but once a day
@@ -650,11 +667,12 @@ export async function runFolderScan(
   // willSend branch below). dry_run and no_suggestions send no email in the first place, so they
   // are unrelated to this decision — for repeated runs (manual testing etc.) showing the same
   // report again every time is actually the natural behaviour here.
-  const contentHash = await computeFileContentHash(sourceFile);
+  const fileHash = await computeFileContentHash(sourceFile);
   const digestResource = digestResourceKey(opts.watchDir);
   const storedWatermark = parseDigestWatermark(await deps.warehouse.getCursor(digestResource));
 
   const parsed = await parseInventoryFile(sourceFile, now);
+  const sourceModifiedAt = (await stat(sourceFile)).mtime;
 
   // Only data that already parsed successfully reaches this point — on failure the line above
   // threw and nothing is loaded ("stop with a clear error, no partial load", TASKS T18). The load
@@ -668,6 +686,7 @@ export async function runFolderScan(
     // scope. It must commit/roll back together with the upserts in the same transaction so no
     // partial state like "loaded, but tombstones not applied" can occur.
     await tx.deactivateMissingCsvRows(deactivateParamsFrom(parsed));
+    await recordStoreScans(tx, parsed.stores, sourceModifiedAt, now);
   });
 
   const metricsOpts: CsvMetricsOptions = {
@@ -723,11 +742,20 @@ export async function runFolderScan(
   // CSV_COLLECT_DIR (SPEC §12 "multi-store head-office consolidated view"), so neither a
   // concurrent HQ scan reading mid-write nor this process dying leaves a truncated CSV to be seen.
   await writeFileAtomic(snapshotPath, exportSnapshotCsv(parsed));
+  // The snapshot is only as new as its source — HQ judges staleness by the file time.
+  await utimes(snapshotPath, now, sourceModifiedAt).catch((err: unknown) => {
+    console.warn(
+      `Could not set the snapshot file time (${snapshotPath}): ` +
+        (err instanceof Error ? err.message : String(err)),
+    );
+  });
 
   const itemCount = parsed.inventory.length;
   const issueCount = alerts.length + reconciliation.length;
 
-  if (issueCount === 0) {
+  // A failed SCM step must reach the owner even when there is nothing else to report.
+  const scmFailed = scmStatus.kind === "failed";
+  if (issueCount === 0 && !scmFailed) {
     await deps.warehouse.logAgentSend({
       runId,
       sentAt: now,
@@ -760,6 +788,7 @@ export async function runFolderScan(
     ...(alerts.length > 0 ? [`${alerts.length} low stock`] : []),
     ...(reconciliation.length > 0 ? [`${reconciliation.length} stock consistency warning(s)`] : []),
   ];
+  if (scmFailed) subjectParts.push("SCM processing failed");
   const subject = opts.subject ?? `Alert — ${subjectParts.join(", ")}`;
 
   if (!willSend) {
@@ -790,6 +819,12 @@ export async function runFolderScan(
       scmStatus,
     };
   }
+
+  // A new or different SCM failure is news even when the inventory file is unchanged.
+  const contentHash =
+    scmStatus.kind === "failed"
+      ? `${fileHash}:scm-failed:${createHash("sha256").update(scmStatus.error).digest("hex")}`
+      : fileHash;
 
   // Daily digest cap (TASKS T31, DATA-003) — from here on a send is really attempted
   // (willSend=true and there are issues). If the file content equals the last actual send and a
@@ -964,6 +999,7 @@ export async function runConsolidatedScan(
     const resource = `csv_branch:${fileName}`;
     try {
       const parsed = await parseInventoryFile(fullPath, now);
+      const modifiedAt = (await stat(fullPath)).mtime;
       await deps.warehouse.transaction(async (tx) => {
         await tx.upsertStores(parsed.stores);
         await tx.upsertProducts(parsed.products);
@@ -977,6 +1013,7 @@ export async function runConsolidatedScan(
         // The load and the watermark are tied into the same transaction — both commit only when
         // this callback succeeds to the end, and both roll back on failure.
         await tx.setCursor(resource, now.toISOString(), now);
+        await recordStoreScans(tx, parsed.stores, modifiedAt, now);
       });
       results.push({ file: fileName, status: "success", itemCount: parsed.inventory.length });
     } catch (err) {
@@ -1086,6 +1123,11 @@ async function runBranchMain(clock: Clock, handle: { warehouse: Warehouse }): Pr
       `${result.alertCount} alert(s), ${result.reconciliation.length} stock consistency warning(s), ` +
       `send ${result.sent ? "done" : "skipped"}. Snapshot: ${result.snapshotPath}`,
   );
+  // Lets cron notice an SCM failure even in a preview run, where no email goes out.
+  if (result.scmStatus.kind === "failed") {
+    console.error(`SCM receipts processing failed: ${result.scmStatus.error}`);
+    process.exitCode = 1;
+  }
   // OPS-005 — in addition to the human-readable line above, leave one parseable line.
   logStructured({
     event: "folder_scan_completed",

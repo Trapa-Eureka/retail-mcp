@@ -160,6 +160,7 @@ export async function buildReorderReport(
     ["receipts", "inventory"],
     deps.clock.now(),
     opts.staleThresholdHours ?? DEFAULT_STALE_THRESHOLD_HOURS,
+    opts.storeId,
   );
   for (const w of freshness.warnings) warnings.add(w);
 

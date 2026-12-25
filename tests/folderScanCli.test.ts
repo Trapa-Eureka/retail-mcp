@@ -60,6 +60,22 @@ describe("retail-mcp-scan CLI without a Resend key", () => {
     60_000,
   );
 
+  it("an SCM failure with nothing low on stock ends with exit code 1", async () => {
+    await writeFile(
+      join(dir, "watch", "inventory.csv"),
+      "store,product,sku,stock_qty\nMain Store,Water,SKU-W,100\n",
+      "utf8",
+    );
+    await mkdir(join(dir, "scm"));
+    await writeFile(join(dir, "scm", "receipts.csv"), "wrong,columns\n1,2\n", "utf8");
+
+    await expect(scan({ SCM_RECEIPTS_DIR: join(dir, "scm") })).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("SCM receipts processing failed") as string,
+      stdout: expect.stringContaining("status=dry_run") as string,
+    });
+  }, 60_000);
+
   it("a real send (live + --confirm) still fails before scanning without the key", async () => {
     await expect(scan({ SEND_MODE: "live" }, "--confirm")).rejects.toMatchObject({
       code: 1,
