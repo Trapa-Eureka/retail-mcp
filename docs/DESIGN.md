@@ -136,6 +136,8 @@ export interface Clock { now(): Date }
 
 Query tools are read-only and use fixed queries only. Free-form SQL is v0.2 (`explore_sql`, predicated on a read-only role).
 
+**Inventory-file sales (CSV/Excel channel)**: the query tools (and therefore the reorder report) combine `sales_lines` with the active `sales_period_agg` rows (`core/fileSales.ts`). A (store, SKU) a file reports uses the file total over the file's own period, whatever window was requested (the same numbers as the scan email), and a warning names that period. With no POS sync and no ledger sales, a stocked item without file sales history is "unknown": a warning, and `sell_through` is null instead of 0%.
+
 **Implementation correction (T9)**: added a `category` filter to `queryStock` in `sell_through` — when filtering
 by category, items from other categories that had stock but no sales leaked into the joined result of
 `computeSellThrough` as `category: null` and neutralized the filter; this prevents that defect (`StockQuery.category`,

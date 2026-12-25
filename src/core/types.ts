@@ -359,6 +359,11 @@ export interface Warehouse {
    * the core layer.
    */
   querySalesPeriodAgg(q: SalesAggQuery): Promise<SalesAgg[]>;
+  /**
+   * Active sales_period_agg rows with their own file period, not filtered by any date window (a
+   * file stays the latest information until the next scan replaces it).
+   */
+  listSalesPeriodRows(storeId?: string): Promise<SalesPeriodAggRow[]>;
   queryStock(q: StockQuery): Promise<StockRow[]>;
   /**
    * Store list / name lookup (added in T8) — used for the per-branch table heading (storeName) of

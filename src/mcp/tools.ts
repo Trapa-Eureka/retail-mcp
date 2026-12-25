@@ -13,12 +13,23 @@
  * generated_at/data_last_synced_at/timezone/filters/warnings. Freshness evaluation is shared via
  * core/freshness.ts (SPEC §9).
  */
-import { buildReorderReport, type BuildReportOptions, type ReportDeps } from "../agent/reorder.js";
+import {
+  buildReorderReport,
+  loadFileSales,
+  type BuildReportOptions,
+  type ReportDeps,
+} from "../agent/reorder.js";
+import {
+  computeMetricsWithFileSales,
+  fileSalesWarnings,
+  itemsWithoutSalesHistory,
+  mergeFileSales,
+  noSalesHistoryWarning,
+} from "../core/fileSales.js";
 import { computeFreshness, DEFAULT_STALE_THRESHOLD_HOURS } from "../core/freshness.js";
 import {
   DEFAULT_WINDOW_DAYS,
   calendarWindow,
-  computeReorderMetrics,
   computeSellThrough,
   type ReorderMetricRow,
   type SellThroughRow,
@@ -142,7 +153,7 @@ export async function sellThroughTool(
     deps.businessTimezone,
   );
 
-  const [salesAgg, stock, syncState] = await Promise.all([
+  const [salesAgg, stock, syncState, file] = await Promise.all([
     deps.warehouse.querySalesAgg({
       periodStart,
       periodEnd,
@@ -154,9 +165,17 @@ export async function sellThroughTool(
       ...(input.category !== undefined ? { category: input.category } : {}),
     }),
     deps.warehouse.getSyncState(),
+    loadFileSales(deps.warehouse, { storeId: input.storeId, category: input.category }),
   ]);
 
-  const rows = computeSellThrough(salesAgg, stock);
+  const unknown = itemsWithoutSalesHistory(salesAgg, stock, file, syncState);
+  const unknownKeys = new Set([...unknown].map((s) => JSON.stringify([s.storeId, s.variantId])));
+  // Unknown sales must not be ranked as 0% sell-through (SPEC §12).
+  const rows = computeSellThrough(mergeFileSales(salesAgg, file), stock).map((r) =>
+    unknownKeys.has(JSON.stringify([r.storeId, r.variantId]))
+      ? { ...r, sellThrough: null, warnings: [...r.warnings, "No sales history for this item."] }
+      : r,
+  );
   // null (new/no stock) cannot be ranked, so it always goes last regardless of sort direction.
   const sorted = [...rows].sort((a, b) => {
     if (a.sellThrough === null && b.sellThrough === null) return a.name.localeCompare(b.name);
@@ -189,7 +208,10 @@ export async function sellThroughTool(
         top: input.top,
       },
       freshness,
-      [],
+      [
+        ...fileSalesWarnings(file, input.periodDays, deps.clock.now()),
+        ...noSalesHistoryWarning(unknown.size),
+      ],
     ),
   };
 }
@@ -239,7 +261,7 @@ export async function inventoryStatusTool(
   const windowDays = DEFAULT_WINDOW_DAYS;
   const { periodStart, periodEnd } = calendarWindow(deps.clock, windowDays, deps.businessTimezone);
 
-  const [salesAgg, stock, syncState] = await Promise.all([
+  const [salesAgg, stock, syncState, file] = await Promise.all([
     deps.warehouse.querySalesAgg({
       periodStart,
       periodEnd,
@@ -247,9 +269,12 @@ export async function inventoryStatusTool(
     }),
     deps.warehouse.queryStock(input.storeId !== undefined ? { storeId: input.storeId } : {}),
     deps.warehouse.getSyncState(),
+    loadFileSales(deps.warehouse, { storeId: input.storeId }),
   ]);
 
-  let rows = computeReorderMetrics(salesAgg, stock, { windowDays });
+  const unknown = itemsWithoutSalesHistory(salesAgg, stock, file, syncState);
+  const unknownKeys = new Set([...unknown].map((u) => JSON.stringify([u.storeId, u.variantId])));
+  let rows = computeMetricsWithFileSales(salesAgg, stock, file, { windowDays });
   if (input.belowDaysCover !== undefined) {
     const threshold = input.belowDaysCover;
     // ∞ (null) cover is never "below" any finite threshold.
@@ -270,13 +295,22 @@ export async function inventoryStatusTool(
   );
 
   return {
-    rows: rows.map(toInventoryStatusRowOut),
+    rows: rows.map((r) => {
+      const out = toInventoryStatusRowOut(r);
+      // ∞ cover on an item with unknown sales must not read as "not selling, so safe".
+      return unknownKeys.has(JSON.stringify([r.storeId, r.variantId]))
+        ? { ...out, warnings: [...out.warnings, "No sales history for this item."] }
+        : out;
+    }),
     meta: buildMeta(
       deps.clock,
       deps.businessTimezone,
       { store_id: input.storeId ?? null, below_days_cover: input.belowDaysCover ?? null },
       freshness,
-      [],
+      [
+        ...fileSalesWarnings(file, windowDays, deps.clock.now()),
+        ...noSalesHistoryWarning(unknown.size),
+      ],
     ),
   };
 }
@@ -316,7 +350,7 @@ export async function stockoutRiskTool(
   const windowDays = DEFAULT_WINDOW_DAYS;
   const { periodStart, periodEnd } = calendarWindow(deps.clock, windowDays, deps.businessTimezone);
 
-  const [salesAgg, stock, syncState] = await Promise.all([
+  const [salesAgg, stock, syncState, file] = await Promise.all([
     deps.warehouse.querySalesAgg({
       periodStart,
       periodEnd,
@@ -324,9 +358,11 @@ export async function stockoutRiskTool(
     }),
     deps.warehouse.queryStock(input.storeId !== undefined ? { storeId: input.storeId } : {}),
     deps.warehouse.getSyncState(),
+    loadFileSales(deps.warehouse, { storeId: input.storeId }),
   ]);
 
-  const metrics = computeReorderMetrics(salesAgg, stock, {
+  const unknown = itemsWithoutSalesHistory(salesAgg, stock, file, syncState);
+  const metrics = computeMetricsWithFileSales(salesAgg, stock, file, {
     windowDays,
     leadTimeDays: input.leadTimeDays,
     safetyDays: input.safetyDays,
@@ -379,7 +415,10 @@ export async function stockoutRiskTool(
         safety_days: input.safetyDays,
       },
       freshness,
-      [],
+      [
+        ...fileSalesWarnings(file, windowDays, deps.clock.now()),
+        ...noSalesHistoryWarning(unknown.size),
+      ],
     ),
   };
 }

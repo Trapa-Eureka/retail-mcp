@@ -501,6 +501,32 @@ async function querySalesPeriodAggOn(session: DbSession, q: SalesAggQuery): Prom
   }));
 }
 
+async function listSalesPeriodRowsOn(
+  session: DbSession,
+  storeId?: string,
+): Promise<SalesPeriodAggRow[]> {
+  const { rows } = await session.query<{
+    store_id: string;
+    variant_id: string;
+    period_start: string | Date;
+    period_end: string | Date;
+    sold_qty: string;
+  }>(
+    `select store_id, variant_id, period_start, period_end, sold_qty::text as sold_qty
+     from sales_period_agg
+     where active = true and ($1::text is null or store_id = $1)
+     order by store_id, variant_id`,
+    [storeId ?? null],
+  );
+  return rows.map((r) => ({
+    storeId: r.store_id,
+    variantId: r.variant_id,
+    periodStart: new Date(r.period_start),
+    periodEnd: new Date(r.period_end),
+    soldQty: r.sold_qty,
+  }));
+}
+
 async function queryStockOn(session: DbSession, q: StockQuery): Promise<StockRow[]> {
   const { rows } = await session.query<{
     store_id: string;
@@ -755,6 +781,7 @@ function buildWarehouseOnSession(session: DbSession): Warehouse {
     querySalesAgg: (q) => querySalesAggOn(session, q),
     querySalesPeriodAgg: (q) => querySalesPeriodAggOn(session, q),
     queryPurchaseAgg: (q) => queryPurchaseAggOn(session, q),
+    listSalesPeriodRows: (storeId) => listSalesPeriodRowsOn(session, storeId),
     queryStock: (q) => queryStockOn(session, q),
     queryStores: (storeId) => queryStoresOn(session, storeId),
     queryProducts: (variantIds) => queryProductsOn(session, variantIds),
@@ -810,6 +837,8 @@ export function createPgWarehouse(provider: DbConnectionProvider): Warehouse {
     querySalesPeriodAgg: (q) =>
       withSession(provider, (session) => querySalesPeriodAggOn(session, q)),
     queryPurchaseAgg: (q) => withSession(provider, (session) => queryPurchaseAggOn(session, q)),
+    listSalesPeriodRows: (storeId) =>
+      withSession(provider, (session) => listSalesPeriodRowsOn(session, storeId)),
     queryStock: (q) => withSession(provider, (session) => queryStockOn(session, q)),
     queryStores: (storeId) => withSession(provider, (session) => queryStoresOn(session, storeId)),
     queryProducts: (variantIds) =>
