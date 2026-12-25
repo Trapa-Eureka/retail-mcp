@@ -1,4 +1,4 @@
-import { PGlite } from "@electric-sql/pglite";
+import type { PGlite } from "@electric-sql/pglite";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   createPgliteExecutor,
@@ -6,6 +6,7 @@ import {
   runMigrations,
   type SqlExecutor,
 } from "../scripts/migrate.js";
+import { createEmptyTestDb } from "../src/mocks/pglite.js";
 
 const EXPECTED_TABLES = [
   "agent_send_log",
@@ -24,7 +25,7 @@ describe("migration runner", () => {
   let executor: SqlExecutor;
 
   beforeEach(() => {
-    db = new PGlite();
+    db = createEmptyTestDb();
     executor = createPgliteExecutor(db);
   });
 
