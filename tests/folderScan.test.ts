@@ -1,4 +1,4 @@
-import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ExcelJS from "exceljs";
@@ -412,29 +412,88 @@ describe("runFolderScan — SCM receipts absorption + stock consistency verifica
     ]);
   });
 
-  it("with an inventory file containing several stores it throws a clear error without scmReceiptsStoreId", async () => {
+  // SPEC §16 keeps the "which store?" error explicit, but SCM is an auxiliary feature — the error
+  // is reported in scmStatus and must not take the low-stock alert and the snapshot down with it.
+  it("with several stores and no scmReceiptsStoreId it reports the error in scmStatus and still alerts", async () => {
     const { warehouse } = await makeWarehouse();
-    await writeFile(
-      join(watchDir, "inventory.csv"),
-      "store,product,sku,stock_qty\nMain Store,Cola 500ml,SKU-COLA,9\nNorth Branch,Water 500ml,SKU-WATER,20\n",
-      "utf8",
-    );
+    const notificationProvider = createMockNotificationProvider();
+    await writeFile(join(watchDir, "inventory.csv"), HAPPY_CSV, "utf8");
     await writeFile(
       join(scmReceiptsDir, "receipts.csv"),
       "date,type,sku,product,qty\n2026-07-01,inbound,SKU-COLA,Cola 500ml,30\n",
       "utf8",
     );
 
-    await expect(
-      runFolderScan(
-        {
-          warehouse,
-          clock: createFixedClock(NOW_ISO),
-          notificationProvider: createMockNotificationProvider(),
-        },
-        { watchDir, snapshotDir, scmReceiptsDir },
-      ),
-    ).rejects.toThrow(/scmReceiptsStoreId/);
+    const result = await runFolderScan(
+      { warehouse, clock: createFixedClock(NOW_ISO), notificationProvider },
+      {
+        watchDir,
+        snapshotDir,
+        scmReceiptsDir,
+        sendMode: "live",
+        confirm: true,
+        recipient: "owner@example.com",
+      },
+    );
+
+    expect(result.status).toBe("sent");
+    expect(result.alertCount).toBe(2);
+    expect(result.scmStatus.kind).toBe("failed");
+    if (result.scmStatus.kind === "failed") {
+      expect(result.scmStatus.error).toContain("SCM_RECEIPTS_STORE_ID");
+    }
+    expect(notificationProvider.sent[0]?.text).toContain("[SCM processing failed]");
+    expect(await readFile(result.snapshotPath, "utf8")).toContain("North Branch");
+    // Receipts are not attributed to a guessed store.
+    for (const storeId of ["Main Store", "North Branch"]) {
+      const purchases = await warehouse.queryPurchaseAgg({
+        storeId,
+        periodStart: new Date("2026-01-01T00:00:00Z"),
+        periodEnd: new Date("2027-01-01T00:00:00Z"),
+      });
+      expect(purchases).toEqual([]);
+    }
+  });
+
+  it("with several stores and an empty SCM folder the status is no_file, not an error", async () => {
+    const { warehouse } = await makeWarehouse();
+    await writeFile(join(watchDir, "inventory.csv"), HAPPY_CSV, "utf8");
+
+    const result = await runFolderScan(
+      {
+        warehouse,
+        clock: createFixedClock(NOW_ISO),
+        notificationProvider: createMockNotificationProvider(),
+      },
+      { watchDir, snapshotDir, scmReceiptsDir },
+    );
+
+    expect(result.scmStatus).toEqual({ kind: "no_file" });
+    expect(result.alertCount).toBe(2);
+  });
+
+  it("skips a newer AppleDouble (._*) file in the SCM folder", async () => {
+    const { warehouse } = await makeWarehouse();
+    await writeFile(join(watchDir, "inventory.csv"), HAPPY_CSV, "utf8");
+    const real = join(scmReceiptsDir, "receipts.csv");
+    await writeFile(
+      real,
+      "date,type,sku,product,qty\n2026-07-01,inbound,SKU-COLA,Cola 500ml,30\n",
+      "utf8",
+    );
+    await utimes(real, new Date("2026-08-01"), new Date("2026-08-01"));
+    await writeFile(join(scmReceiptsDir, "._receipts.csv"), "\u0000\u0005\u0016\u0007", "utf8");
+
+    const result = await runFolderScan(
+      {
+        warehouse,
+        clock: createFixedClock(NOW_ISO),
+        notificationProvider: createMockNotificationProvider(),
+      },
+      { watchDir, snapshotDir, scmReceiptsDir, scmReceiptsStoreId: "Main Store" },
+    );
+
+    expect(result.scmStatus).toMatchObject({ kind: "ok", file: real });
   });
 
   it("even if SCM file parsing fails, the low-stock alert decision continues (isolation)", async () => {
@@ -985,5 +1044,107 @@ describe("runConsolidatedScan (HQ consolidated mode, TASKS T20)", () => {
     await expect(
       runConsolidatedScan({ warehouse, clock: createFixedClock(NOW_ISO) }, { collectDir }),
     ).rejects.toThrow(/branch snapshot file/);
+  });
+});
+
+describe("folder scan ignores editor lock files and OS metadata files", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "retail-mcp-lockfiles-"));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function writeRealAndJunk(folder: string): Promise<void> {
+    await mkdir(folder, { recursive: true });
+    const real = join(folder, "inventory.csv");
+    await writeFile(real, HAPPY_CSV, "utf8");
+    await utimes(real, new Date("2026-08-01"), new Date("2026-08-01"));
+    // Newer than the real file: what Excel leaves while a workbook is open, and what macOS
+    // writes next to files on external/shared drives.
+    for (const junk of ["~$inventory.xlsx", "._inventory.csv", "._inventory.xlsx"]) {
+      await writeFile(join(folder, junk), "not a spreadsheet", "utf8");
+    }
+  }
+
+  it("branch mode reads the real inventory file", async () => {
+    const { warehouse } = await makeWarehouse();
+    const watchDir = join(dir, "watch");
+    await writeRealAndJunk(watchDir);
+
+    const result = await runFolderScan(
+      {
+        warehouse,
+        clock: createFixedClock(NOW_ISO),
+        notificationProvider: createMockNotificationProvider(),
+      },
+      { watchDir, snapshotDir: join(dir, "snapshot") },
+    );
+
+    expect(result.sourceFile).toBe(join(watchDir, "inventory.csv"));
+    expect(result.alertCount).toBe(2);
+  });
+
+  it("HQ consolidated mode does not report them as failed branch files", async () => {
+    const { warehouse } = await makeWarehouse();
+    const collectDir = join(dir, "collect");
+    await writeRealAndJunk(collectDir);
+
+    const result = await runConsolidatedScan(
+      { warehouse, clock: createFixedClock(NOW_ISO) },
+      { collectDir },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.files.map((f) => f.file)).toEqual(["inventory.csv"]);
+  });
+});
+
+describe("runFolderScan — ':' in store names and SKUs", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "retail-mcp-colon-"));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("keeps the ids whole in alerts, applies pack_size, and does not merge look-alike pairs", async () => {
+    const { warehouse } = await makeWarehouse();
+    const watchDir = join(dir, "watch");
+    await mkdir(watchDir, { recursive: true });
+    // ("A:B", "C") and ("A", "B:C") would collide in a plain "store:sku" string key.
+    await writeFile(
+      join(watchDir, "inventory.csv"),
+      "store,product,sku,stock_qty,sales_qty,period_start,period_end,pack_size\n" +
+        "A:B,Cola,C,10,560,2026-08-01,2026-08-29,24\n" +
+        "A,Water,B:C,1000,28,2026-08-01,2026-08-29,\n",
+      "utf8",
+    );
+
+    const result = await runFolderScan(
+      {
+        warehouse,
+        clock: createFixedClock(NOW_ISO),
+        notificationProvider: createMockNotificationProvider(),
+      },
+      { watchDir, snapshotDir: join(dir, "snapshot") },
+    );
+
+    expect(result.alerts).toHaveLength(1);
+    expect(result.alerts[0]).toMatchObject({
+      storeId: "A:B",
+      variantId: "C",
+      finalOrderQty: 432,
+      packCount: 18,
+    });
+    const snapshot = await readFile(result.snapshotPath, "utf8");
+    expect(snapshot).toContain("A:B,Cola,C,10,560,");
+    expect(snapshot).toContain("A,Water,B:C,1000,28,");
   });
 });

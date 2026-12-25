@@ -34,6 +34,7 @@ import {
   computeCsvReorderMetrics,
   computeStockReconciliation,
   periodsOverlap,
+  storeSkuKey,
   type CsvHistoryMetricRow,
   type CsvMetricsOptions,
   type StockReconciliationRow,
@@ -80,12 +81,21 @@ interface InventoryFileEntry {
   mtimeMs: number;
 }
 
+/**
+ * Excel's lock file (`~$name.xlsx`, present while the workbook is open) and dot files such as
+ * macOS `._name.csv` carry a data-file extension but are not data — and they are often newer than
+ * the real file.
+ */
+function isJunkFileName(name: string): boolean {
+  return name.startsWith("~$") || name.startsWith(".");
+}
+
 async function listInventoryFiles(dir: string): Promise<InventoryFileEntry[]> {
   const entries = await readdir(dir, { withFileTypes: true });
   const candidateNames = entries
     .filter((e) => e.isFile())
     .map((e) => e.name)
-    .filter((name) => /\.(csv|xlsx)$/i.test(name));
+    .filter((name) => /\.(csv|xlsx)$/i.test(name) && !isJunkFileName(name));
 
   return Promise.all(
     candidateNames.map(async (name) => {
@@ -158,7 +168,7 @@ function alertsFrom(
   // Only history-mode rows are subject to pack rounding (no_history has no reorderQty at all, T17).
   const historyRows = metrics.filter((m): m is CsvHistoryMetricRow => m.mode === "history");
   const packRoundedByKey = new Map(
-    applyPackRounding(historyRows, products).map((r) => [`${r.storeId}:${r.variantId}`, r]),
+    applyPackRounding(historyRows, products).map((r) => [storeSkuKey(r.storeId, r.variantId), r]),
   );
 
   const alerts: FolderScanAlertItem[] = [];
@@ -167,7 +177,7 @@ function alertsFrom(
       if (!row.stockoutRisk) continue;
       const cover = row.daysOfCover === null ? "∞" : row.daysOfCover.toFixed(1);
       // applyPackRounding wrapped every historyRow 1:1, so this key always exists.
-      const rounded = packRoundedByKey.get(`${row.storeId}:${row.variantId}`)!;
+      const rounded = packRoundedByKey.get(storeSkuKey(row.storeId, row.variantId))!;
       const orderQtyText =
         rounded.packSize !== null && rounded.packCount !== null
           ? `, suggested ${rounded.reorderQty} → final order qty ${rounded.finalOrderQty} (${rounded.packCount} packs)`
@@ -279,7 +289,8 @@ async function findLatestScmFile(dir: string): Promise<string | null> {
   const candidateNames = entries
     .filter((e) => e.isFile())
     .map((e) => e.name)
-    .filter((name) => /\.csv$/i.test(name)); // XLSX is out of scope here (a Google Sheets export is naturally CSV).
+    // XLSX is out of scope here (a Google Sheets export is naturally CSV).
+    .filter((name) => /\.csv$/i.test(name) && !isJunkFileName(name));
   if (candidateNames.length === 0) return null;
 
   const withMtimes = await Promise.all(
@@ -313,7 +324,7 @@ function resolveScmStoreId(parsedStores: StoreRow[], explicit?: string): string 
   throw new Error(
     `Cannot tell which store the SCM receipts file belongs to — this scan's inventory file has ` +
       `${parsedStores.length} stores (${parsedStores.map((s) => s.id).join(", ")}). ` +
-      "Specify it explicitly with runFolderScan opts.scmReceiptsStoreId.",
+      "Set the SCM_RECEIPTS_STORE_ID setting (runFolderScan option scmReceiptsStoreId).",
   );
 }
 
@@ -348,11 +359,13 @@ interface ScmIngestOutcome {
  * Finds the latest CSV in scmReceiptsDir, parses and loads it. **An SCM parse failure does not
  * block the branch scan's core mission (the low-stock alert)** — it only logs a warning and
  * continues with an empty result (treated the same as the normal case of a missing folder or no
- * file yet). Instead `status` tells the caller exactly what happened (006 DATA-007).
+ * file yet). Instead `status` tells the caller exactly what happened (006 DATA-007). Not being able
+ * to decide which store the receipts belong to is one of those failures.
  */
 async function ingestScmReceipts(
   scmReceiptsDir: string,
-  storeId: string,
+  parsedStores: StoreRow[],
+  explicitStoreId: string | undefined,
   warehouse: Warehouse,
 ): Promise<ScmIngestOutcome> {
   let file: string | null;
@@ -371,6 +384,7 @@ async function ingestScmReceipts(
     // The SCM receipts CSV also goes through the size limit before parsing (SEC-003, TASKS T32) —
     // this function swallows failures, logs a warning and continues (see the doc above), so a
     // limit violation naturally takes the same "continue without receipt data" path in this catch.
+    const storeId = resolveScmStoreId(parsedStores, explicitStoreId);
     await assertFileSizeWithinLimit(file);
     const bytes = await readFile(file);
     const { text } = decodeFileBytes(bytes);
@@ -400,7 +414,7 @@ async function ingestScmReceipts(
 function aggregatePurchases(receipts: PurchaseReceiptRow[]): PurchaseAgg[] {
   const totalsByKey = new Map<string, { storeId: string; variantId: string; qty: number }>();
   for (const r of receipts) {
-    const key = `${r.storeId}:${r.variantId}`;
+    const key = storeSkuKey(r.storeId, r.variantId);
     const existing = totalsByKey.get(key);
     const qty = Number(r.receivedQty);
     if (existing) existing.qty += qty;
@@ -683,8 +697,12 @@ export async function runFolderScan(
   let reconciliation: StockReconciliationRow[] = [];
   let scmStatus: ScmStatus = { kind: "not_configured" };
   if (opts.scmReceiptsDir) {
-    const scmStoreId = resolveScmStoreId(parsed.stores, opts.scmReceiptsStoreId);
-    const outcome = await ingestScmReceipts(opts.scmReceiptsDir, scmStoreId, deps.warehouse);
+    const outcome = await ingestScmReceipts(
+      opts.scmReceiptsDir,
+      parsed.stores,
+      opts.scmReceiptsStoreId,
+      deps.warehouse,
+    );
     scmStatus = outcome.status;
     if (outcome.receipts.length > 0) {
       const purchases = aggregatePurchases(outcome.receipts);
