@@ -354,6 +354,7 @@ interface ScmIngestOutcome {
 async function ingestScmReceipts(
   scmReceiptsDir: string,
   storeId: string,
+  parsedStores: StoreRow[],
   warehouse: Warehouse,
 ): Promise<ScmIngestOutcome> {
   let file: string | null;
@@ -369,6 +370,15 @@ async function ingestScmReceipts(
   if (!file) return { receipts: [], status: { kind: "no_file" } };
 
   try {
+    // Otherwise a mistyped SCM_RECEIPTS_STORE_ID surfaces as a raw foreign key violation.
+    if (!parsedStores.some((s) => s.id === storeId)) {
+      throw new Error(
+        `SCM_RECEIPTS_STORE_ID is "${storeId}", but this scan's inventory file has no such store ` +
+          `(stores in the file: ${parsedStores.map((s) => s.id).join(", ") || "none"}). ` +
+          "Set SCM_RECEIPTS_STORE_ID to one of them, spelled exactly as in the store column, " +
+          "or remove it if the file has only one store.",
+      );
+    }
     // The SCM receipts CSV also goes through the size limit before parsing (SEC-003, TASKS T32) —
     // this function swallows failures, logs a warning and continues (see the doc above), so a
     // limit violation naturally takes the same "continue without receipt data" path in this catch.
@@ -709,7 +719,12 @@ export async function runFolderScan(
   let scmStatus: ScmStatus = { kind: "not_configured" };
   if (opts.scmReceiptsDir) {
     const scmStoreId = resolveScmStoreId(parsed.stores, opts.scmReceiptsStoreId);
-    const outcome = await ingestScmReceipts(opts.scmReceiptsDir, scmStoreId, deps.warehouse);
+    const outcome = await ingestScmReceipts(
+      opts.scmReceiptsDir,
+      scmStoreId,
+      parsed.stores,
+      deps.warehouse,
+    );
     scmStatus = outcome.status;
     if (outcome.receipts.length > 0) {
       const purchases = aggregatePurchases(outcome.receipts);

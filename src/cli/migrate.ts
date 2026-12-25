@@ -34,7 +34,14 @@ import {
 export function describeTarget(databaseUrl: string): string {
   try {
     const u = new URL(databaseUrl);
-    return `${u.hostname}${u.port ? `:${u.port}` : ""}${u.pathname}`;
+    // A missing `//` or an unescaped `/` in the password leaves credentials in the path.
+    if (u.pathname.includes("@") || (u.pathname !== "" && !u.pathname.startsWith("/"))) {
+      throw new Error("credentials in the path");
+    }
+    // `pg` lets the `host`/`port` query parameters override the authority part.
+    const host = u.searchParams.get("host") ?? u.hostname;
+    const port = u.searchParams.get("port") ?? u.port;
+    return `${host}${port ? `:${port}` : ""}${u.pathname}`;
   } catch {
     return "(could not parse the connection string, so the target cannot be shown)";
   }

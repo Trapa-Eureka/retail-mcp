@@ -481,6 +481,33 @@ describe("runFolderScan — SCM receipts absorption + stock consistency verifica
     ).rejects.toThrow(/scmReceiptsStoreId/);
   });
 
+  it("a SCM store id that is not in the inventory file is reported with the fix, and alerts continue", async () => {
+    const { warehouse } = await makeWarehouse();
+    await writeFile(join(watchDir, "inventory.csv"), HAPPY_CSV, "utf8");
+    await writeFile(
+      join(scmReceiptsDir, "receipts.csv"),
+      "date,type,sku,product,qty\n2026-07-01,inbound,SKU-COLA,Cola 500ml,30\n",
+      "utf8",
+    );
+
+    const result = await runFolderScan(
+      {
+        warehouse,
+        clock: createFixedClock(NOW_ISO),
+        notificationProvider: createMockNotificationProvider(),
+      },
+      { watchDir, snapshotDir, scmReceiptsDir, scmReceiptsStoreId: "Nope" },
+    );
+
+    expect(result.alertCount).toBe(2);
+    expect(result.scmStatus.kind).toBe("failed");
+    if (result.scmStatus.kind === "failed") {
+      expect(result.scmStatus.error).toContain('SCM_RECEIPTS_STORE_ID is "Nope"');
+      expect(result.scmStatus.error).toContain("Main Store");
+      expect(result.scmStatus.error).not.toContain("foreign key");
+    }
+  });
+
   it("even if SCM file parsing fails, the low-stock alert decision continues (isolation)", async () => {
     const { warehouse } = await makeWarehouse();
     await writeFile(join(watchDir, "inventory.csv"), HAPPY_CSV, "utf8");

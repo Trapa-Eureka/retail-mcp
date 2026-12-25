@@ -9,6 +9,9 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 ### Fixed
 
 - On a CSV/Excel-only database, queries and the reorder report use the file scan time as `data_last_synced_at` instead of warning that receipts/inventory were never synced. A stale warning names the store whose scans stopped or whose file has not changed for longer than `STALE_THRESHOLD_HOURS`. Run one scan after upgrading to record it. The snapshot CSV now carries its source file's modification time.
+- `npm run cleanup` reads the settings file in the run folder, so it cleans the database configured there, and prints the target database before counting or deleting rows.
+- Loyverse refund lines store their discount with a flipped sign, like quantity and amount. Rows loaded earlier are not rewritten.
+- A `SCM_RECEIPTS_STORE_ID` that is not in the inventory file is reported with the cause and the fix instead of a foreign key violation.
 - A failure to process the SCM receipts file is now sent by email even when nothing is low on stock, and `retail-mcp-scan` exits with code 1.
 - Onboarding asks for the business timezone and saves `BUSINESS_TIMEZONE`; the README's `claude mcp add` command passes it to the MCP server.
 - XLSX inventory files whose `store`, `product` or `sku` cells are numbers (for example a typed barcode) are now read. Before, the whole file was rejected with "… is a required column", so no alert was produced. Leading zeros shown by a zero-padded number format are kept.
