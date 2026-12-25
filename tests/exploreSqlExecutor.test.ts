@@ -140,6 +140,13 @@ describe("createExploreSqlExecutor (explore_sql, TASKS T27, guardrail 4 exceptio
     expect(result.rowCount).toBe(2);
   });
 
+  it("runs a query with a semicolon inside a string", async () => {
+    const result = await executor.execute("select '; x' as a from stores where name <> '; x';", {
+      limit: 1,
+    });
+    expect(result.rows).toEqual([{ a: "; x" }]);
+  });
+
   it("throws an error carrying the cause when querying a non-existent table (no partial result)", async () => {
     await expect(executor.execute("select * from no_such_table")).rejects.toThrow();
   });
