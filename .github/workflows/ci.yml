@@ -70,7 +70,10 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run format:check
-      - run: npm run test
+      # macOS runners are the slow, tight ones of the matrix (3 CPUs, 7 GB) and are where this step's
+      # job has failed while ubuntu passed. Running the test files one at a time lowers peak memory
+      # and CPU contention between PGlite instances. A mitigation: the cause was not confirmed.
+      - run: npm run test -- ${{ matrix.os == 'macos-latest' && '--maxWorkers=1' || '' }}
       - name: verify:pack (OPS-006 — clean tarball install smoke)
         # `--audit-unavailable=warn` (2026-09-04, decision delegated by the user): step 6's tarball
         # `npm audit` passes with a warning **only when it could not obtain a valid report** —
