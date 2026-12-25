@@ -154,6 +154,46 @@ describe("parseInventoryFile — size/row-count/cell-length limits (SEC-003, TAS
   });
 });
 
+describe("parseInventoryFile — XLSX number cells in text columns", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "retail-mcp-xlsxnum-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("XLSX — accepts number cells in the store, product and sku columns", async () => {
+    // Excel stores a typed barcode or product code as a number, not as text.
+    const p = join(dir, "numeric-codes.xlsx");
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("Sheet1");
+    sheet.addRow(["store", "product", "sku", "stock_qty"]);
+    sheet.addRow([101, 7, 8801234567890, 40]);
+    sheet.addRow([101, "Water 500ml", { formula: "1000+2", result: 1002 }, 3]);
+    await workbook.xlsx.writeFile(p);
+
+    const result = await parseInventoryFile(p, NOW);
+    expect(result.stores.map((s) => s.id)).toEqual(["101"]);
+    expect(result.products.map((x) => [x.sku, x.name])).toEqual([
+      ["8801234567890", "7"],
+      ["1002", "Water 500ml"],
+    ]);
+  });
+
+  it("XLSX — keeps the leading zeros a zero-padded number format shows", async () => {
+    const p = join(dir, "zero-padded-sku.xlsx");
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("Sheet1");
+    sheet.addRow(["store", "product", "sku", "stock_qty"]);
+    sheet.addRow(["Main Store", "Cola 500ml", 123, 40]).getCell(3).numFmt = "000000";
+    await workbook.xlsx.writeFile(p);
+
+    const result = await parseInventoryFile(p, NOW);
+    expect(result.inventory[0]?.variantId).toBe("000123");
+  });
+});
+
 describe("mapRowsToDomain", () => {
   const BASE_ROW = {
     store: "Main Store",
