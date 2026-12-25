@@ -52,6 +52,10 @@ export interface AcceptedAdvisory {
  * Approved exception from SEC-006 (review 005, TASKS T32) — the `uuid@^8.3.0` pinned by
  * exceljs@4.4.0 is affected by GHSA-w5hq-g745-h8pq (bounds check flaw in uuid v3/v5/v6), but
  * exceljs only calls `uuidv4()` with no arguments and never reaches the vulnerable code path.
+ *
+ * Second exception (SEC-006, 2026-12-25) — exceljs@4.4.0 pins `unzipper@^0.10.11`, which is
+ * affected by GHSA-2756-j7rr-9464 (Zip Slip in `Extract` and `Open.directory`). exceljs only calls
+ * `unzipper.Parse()`, in its streaming workbook reader, which this project does not use.
  */
 export const ACCEPTED_ADVISORIES: readonly AcceptedAdvisory[] = [
   {
@@ -61,6 +65,14 @@ export const ACCEPTED_ADVISORIES: readonly AcceptedAdvisory[] = [
       "uuid<11.1.1 via exceljs — the advisory is a bounds check flaw when passing buf to v3/v5/v6, and " +
       "exceljs only calls v4() with no arguments, so the vulnerable path is not reached (docs/005 SEC-006). " +
       "Re-check by the deadline whether exceljs has bumped its own uuid dependency — if not, revisit patching or an alternative library.",
+  },
+  {
+    url: "https://github.com/advisories/GHSA-2756-j7rr-9464",
+    expiresAt: "2027-03-03",
+    rationale:
+      "unzipper<=0.12.4 via exceljs — the advisory is a Zip Slip file write in Extract and Open.directory. " +
+      "exceljs only calls Parse(), in the streaming reader this project does not use (docs/005 SEC-006). " +
+      "Re-check by the deadline whether exceljs has bumped its unzipper dependency — if not, revisit patching or an alternative library.",
   },
 ];
 

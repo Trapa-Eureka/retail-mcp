@@ -10,6 +10,10 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 
 - XLSX inventory files whose `store`, `product` or `sku` cells are numbers (for example a typed barcode) are now read. Before, the whole file was rejected with "… is a required column", so no alert was produced. Leading zeros shown by a zero-padded number format are kept.
 
+### Security
+
+- Upgraded dependencies with published advisories, including `csv-parse` 7 and the minimum versions of `@modelcontextprotocol/sdk` and `zod`. `unzipper` (used by `exceljs`) is a time-limited audit exception (`docs/005` SEC-006).
+
 ## [0.2.0] - 2026-09-04
 
 English-only release. The package, its README on npmjs.com and every message the tools print are now English. The input file format changed (see **Breaking** below), hence the minor bump.
