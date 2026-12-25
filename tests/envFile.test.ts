@@ -20,7 +20,7 @@ describe("parseEnvFile", () => {
       "H=   # comment",
       "not a line",
       'J="dry_run" # or "live"',
-      "I=postgres://u:p@host/db?sslmode=require",
+      "I=postgres://u:p@localhost/db?sslmode=require",
     ].join("\r\n");
 
     expect(parseEnvFile(content)).toEqual({
@@ -30,7 +30,7 @@ describe("parseEnvFile", () => {
       D: "value",
       E: "Store#2",
       J: "dry_run",
-      I: "postgres://u:p@host/db?sslmode=require",
+      I: "postgres://u:p@localhost/db?sslmode=require",
     });
   });
 
