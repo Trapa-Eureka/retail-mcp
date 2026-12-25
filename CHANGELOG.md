@@ -6,7 +6,9 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 
 ## [Unreleased]
 
-(Changes for the next release accumulate here.)
+### Security
+
+- Upgraded dependencies with published advisories, including `csv-parse` 7 and the minimum versions of `@modelcontextprotocol/sdk` and `zod`. `unzipper` (used by `exceljs`) is a time-limited audit exception (`docs/005` SEC-006).
 
 ## [0.2.0] - 2026-09-04
 
