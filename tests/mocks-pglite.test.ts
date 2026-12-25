@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createTestWarehouse } from "../src/mocks/pglite.js";
+import { closeTestWarehouses, createTestWarehouse } from "../src/mocks/pglite.js";
 
 describe("createTestWarehouse", () => {
   it("returns a fresh PGlite instance with the schema applied", async () => {
@@ -22,5 +22,26 @@ describe("createTestWarehouse", () => {
       const { rows } = await db.query("select id from stores");
       expect(rows).toEqual([]);
     }
+  });
+
+  it("closes every instance it handed out, even when one is already closed", async () => {
+    const [first, second] = await Promise.all([createTestWarehouse(), createTestWarehouse()]);
+    await first.close();
+
+    await closeTestWarehouses();
+
+    expect(second.closed).toBe(true);
+  });
+
+  // The next two tests run in order: the second one fails if tests/setup.ts is no longer wired up.
+  let handedOutByPreviousTest: Awaited<ReturnType<typeof createTestWarehouse>> | undefined;
+
+  it("hands out an instance that stays open during its test", async () => {
+    handedOutByPreviousTest = await createTestWarehouse();
+    expect(handedOutByPreviousTest.closed).toBe(false);
+  });
+
+  it("has that instance closed by the setup hook once the test is over", () => {
+    expect(handedOutByPreviousTest?.closed).toBe(true);
   });
 });
