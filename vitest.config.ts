@@ -7,6 +7,7 @@ const coverageEnabled = process.argv.includes("--coverage");
 export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts"],
+    setupFiles: ["tests/setup.ts"],
     exclude: [
       ...defaultExclude,
       // tests/component/** is a separate suite that needs a real Postgres (QA-004, TASKS T35,
