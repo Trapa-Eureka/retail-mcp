@@ -228,11 +228,11 @@ async function parseCsvFile(filePath: string, now: Date): Promise<ParsedCsvExcel
 
   let rawRows: unknown[];
   try {
-    rawRows = parseCsvText(text, {
+    rawRows = parseCsvText<unknown>(text, {
       columns: true,
       skip_empty_lines: true,
       trim: true,
-    }) as unknown[];
+    });
   } catch (err) {
     throw new Error(
       `Could not parse the CSV format (${filePath}): ${err instanceof Error ? err.message : String(err)}`,

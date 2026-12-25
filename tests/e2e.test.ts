@@ -120,9 +120,9 @@ describe("MCP e2e — sync_now → sell_through → reorder_suggestions (T10)", 
     // Dates are serialised to ISO strings through the protocol — compensate for only that and compare.
     expect({
       ...reorderResult,
-      generatedAt: new Date(reorderResult.generatedAt as unknown as string),
+      generatedAt: new Date(reorderResult.generatedAt),
       dataLastSyncedAt: reorderResult.dataLastSyncedAt
-        ? new Date(reorderResult.dataLastSyncedAt as unknown as string)
+        ? new Date(reorderResult.dataLastSyncedAt)
         : null,
     }).toEqual(directReport);
 

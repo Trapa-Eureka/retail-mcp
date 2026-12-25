@@ -374,11 +374,11 @@ async function ingestScmReceipts(
     await assertFileSizeWithinLimit(file);
     const bytes = await readFile(file);
     const { text } = decodeFileBytes(bytes);
-    const rawRows = parseCsvText(text, {
+    const rawRows = parseCsvText<unknown>(text, {
       columns: true,
       skip_empty_lines: true,
       trim: true,
-    }) as unknown[];
+    });
     const receipts = mapScmRowsToPurchaseReceipts(rawRows, storeId);
     await warehouse.upsertPurchaseReceipts(receipts);
     return {
