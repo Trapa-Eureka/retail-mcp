@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { closeTestWarehouses, createTestWarehouse } from "../src/mocks/pglite.js";
+import {
+  closeTestWarehouses,
+  createEmptyTestDb,
+  createTestWarehouse,
+} from "../src/mocks/pglite.js";
 
 describe("createTestWarehouse", () => {
   it("returns a fresh PGlite instance with the schema applied", async () => {
@@ -31,6 +35,14 @@ describe("createTestWarehouse", () => {
     await closeTestWarehouses();
 
     expect(second.closed).toBe(true);
+  });
+
+  it("also closes schema-less instances, including one that was never queried", async () => {
+    const db = createEmptyTestDb();
+
+    await closeTestWarehouses();
+
+    expect(db.closed).toBe(true);
   });
 
   // The next two tests run in order: the second one fails if tests/setup.ts is no longer wired up.

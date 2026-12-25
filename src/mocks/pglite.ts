@@ -33,6 +33,16 @@ async function createSnapshot(): ReturnType<PGlite["dumpDataDir"]> {
   return dump;
 }
 
+/**
+ * A PGlite instance with no schema (migration tests). Tracked like createTestWarehouse() so
+ * tests/setup.ts closes it too — tests should not call `new PGlite()` themselves.
+ */
+export function createEmptyTestDb(): PGlite {
+  const db = new PGlite();
+  openWarehouses.add(db);
+  return db;
+}
+
 export async function createTestWarehouse(): Promise<PGlite> {
   // A failed snapshot is not cached, so one transient failure does not fail the rest of the file.
   snapshot ??= createSnapshot().catch((error: unknown) => {
