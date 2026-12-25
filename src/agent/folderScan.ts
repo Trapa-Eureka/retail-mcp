@@ -54,6 +54,7 @@ import type {
 } from "../core/types.js";
 import { writeFileAtomic } from "../adapters/atomicFile.js";
 import { assertFileSizeWithinLimit } from "../adapters/fileLimits.js";
+import { runCli } from "../adapters/loadEnvFile.js";
 import { isMainModule } from "../adapters/mainModule.js";
 import {
   decodeFileBytes,
@@ -1152,7 +1153,7 @@ async function main(): Promise<void> {
 }
 
 if (isMainModule(import.meta.url)) {
-  main().catch((err: unknown) => {
+  runCli(main).catch((err: unknown) => {
     console.error(err instanceof Error ? err.message : err);
     process.exitCode = 1;
   });

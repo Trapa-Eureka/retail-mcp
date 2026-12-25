@@ -55,7 +55,7 @@ The questions come in this order.
 7. **Email to receive alerts** — your own address.
 8. **Resend API key (optional)** — you can skip this with Enter for now (preview only). You fill it in at step 5.
 
-When finished, `.env` (settings, readable only by you) is created in the current folder and `template-example.csv` (an example inventory file) in the watch folder.
+When finished, `.env` (settings, readable only by you) is created in the current folder and `template-example.csv` (an example inventory file) in the watch folder. The commands read that settings file from the folder you run them in; a variable already set in your shell takes precedence over it. (The MCP server `retail-mcp` reads it only when it contains `CSV_MODE`, so that an unrelated project's file is never picked up.)
 
 ### 3. Fill In the Inventory File
 

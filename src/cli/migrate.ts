@@ -22,6 +22,7 @@
  * The raw `DATABASE_URL` (including credentials) is never written to any output (CLAUDE.md
  * implementation notes) — only host/db name is shown (describeTarget).
  */
+import { runCli } from "../adapters/loadEnvFile.js";
 import { isMainModule } from "../adapters/mainModule.js";
 import {
   applyMigrationsToDatabaseUrl,
@@ -74,7 +75,7 @@ export async function main(argv: readonly string[] = process.argv): Promise<void
 }
 
 if (isMainModule(import.meta.url)) {
-  main().catch((err: unknown) => {
+  runCli(main).catch((err: unknown) => {
     console.error(err instanceof Error ? err.message : err);
     process.exitCode = 1;
   });
