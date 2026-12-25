@@ -6,7 +6,13 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 
 ## [Unreleased]
 
-(Changes for the next release accumulate here.)
+### Fixed
+
+- XLSX inventory files whose `store`, `product` or `sku` cells are numbers (for example a typed barcode) are now read. Before, the whole file was rejected with "… is a required column", so no alert was produced. Leading zeros shown by a zero-padded number format are kept.
+
+### Security
+
+- Upgraded dependencies with published advisories, including `csv-parse` 7 and the minimum versions of `@modelcontextprotocol/sdk` and `zod`. `unzipper` (used by `exceljs`) is a time-limited audit exception (`docs/005` SEC-006).
 
 ## [0.2.0] - 2026-09-04
 

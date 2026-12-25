@@ -102,7 +102,7 @@ describe("mapScmRowsToPurchaseReceipts", () => {
 
   it("parses the real sample sheet snapshot (tests/fixtures/scm/sample-receipts.csv) to the end", async () => {
     const content = await readFile("tests/fixtures/scm/sample-receipts.csv", "utf8");
-    const rawRows = parse(content, { columns: true, skip_empty_lines: true }) as unknown[];
+    const rawRows = parse<unknown>(content, { columns: true, skip_empty_lines: true });
     const receipts = mapScmRowsToPurchaseReceipts(rawRows, "HQ");
 
     // Of the 12 source rows only 6 are "type=inbound" — the other 6 (outbound) are filtered out.

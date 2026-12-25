@@ -154,11 +154,11 @@ describe("round trip — export → re-parse with T15/T16 matches the original d
     const csv = exportSnapshotCsv(original);
 
     // 4) parse back into CSV text (the same csv-parse path T16 uses when reading a real file) → 5) reconvert with T16.
-    const reparsedRawRows = parseCsvText(csv, {
+    const reparsedRawRows = parseCsvText<unknown>(csv, {
       columns: true,
       skip_empty_lines: true,
       trim: true,
-    }) as unknown[];
+    });
     const roundTripped = mapRowsToDomain(reparsedRawRows, NOW);
 
     // SEC-004/DATA-005 interaction: the snapshot fixed template (T31 COLUMNS) always includes
@@ -197,11 +197,11 @@ describe("round trip — export → re-parse with T15/T16 matches the original d
     expect(csv).toContain("'+HYPERLINK(evil.com)");
     expect(csv).toContain("'@cmd");
 
-    const reparsedRawRows = parseCsvText(csv, {
+    const reparsedRawRows = parseCsvText<unknown>(csv, {
       columns: true,
       skip_empty_lines: true,
       trim: true,
-    }) as unknown[];
+    });
     const roundTripped = mapRowsToDomain(reparsedRawRows, NOW);
 
     // After the round trip it must match the original domain data exactly, without the escape prefix (machine re-import path).
@@ -233,11 +233,11 @@ describe("round trip — export → re-parse with T15/T16 matches the original d
     };
     const original = mapRowsToDomain([raw], NOW);
     const csv = exportSnapshotCsv(original);
-    const [reparsedRaw] = parseCsvText(csv, {
+    const [reparsedRaw] = parseCsvText<unknown>(csv, {
       columns: true,
       skip_empty_lines: true,
       trim: true,
-    }) as unknown[];
+    });
 
     // Check directly that T15's parseCsvRow accepts the export output as is.
     const row = parseCsvRow(reparsedRaw);

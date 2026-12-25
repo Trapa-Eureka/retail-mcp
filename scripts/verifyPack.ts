@@ -265,7 +265,7 @@ async function verifyAgentBin(
  * the dev checkout alone hides this defect — the real state is only known by re-checking against
  * **the directory where the actual tarball was installed** here. Review deadline: **2027-03-03**
  * (re-check whether exceljs has bumped its uuid dependency — if still not, revisit patching or an
- * alternative library).
+ * alternative library). The full list of approved exceptions is `ACCEPTED_ADVISORIES`.
  *
  * The verdict logic (advisory URL extraction + allowlist comparison) was moved to
  * `src/core/auditAllowlist.ts` (TASKS T35) — `scripts/auditLockfile.ts` (CI on every PR, dev
@@ -331,7 +331,7 @@ async function verifyDependencyAudit(
   }
   if (verdict.kind === "pass" && verdict.noneFound) {
     console.log(
-      "0 vulnerabilities — the exceljs/uuid approved exception (SEC-006) may no longer be needed. " +
+      "0 vulnerabilities — the approved exceptions (SEC-006) may no longer be needed. " +
         "Update docs/005 and ACCEPTED_ADVISORIES in src/core/auditAllowlist.ts.",
     );
   } else if (verdict.kind === "pass") {

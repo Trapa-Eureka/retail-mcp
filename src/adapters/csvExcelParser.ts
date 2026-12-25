@@ -228,11 +228,11 @@ async function parseCsvFile(filePath: string, now: Date): Promise<ParsedCsvExcel
 
   let rawRows: unknown[];
   try {
-    rawRows = parseCsvText(text, {
+    rawRows = parseCsvText<unknown>(text, {
       columns: true,
       skip_empty_lines: true,
       trim: true,
-    }) as unknown[];
+    });
   } catch (err) {
     throw new Error(
       `Could not parse the CSV format (${filePath}): ${err instanceof Error ? err.message : String(err)}`,
@@ -271,6 +271,19 @@ function cellPlainValue(cell: ExcelJS.Cell): unknown {
     if ("text" in v) return (v as { text: unknown }).text;
   }
   return cellPlainText(cell);
+}
+
+/** Template columns that are text even when Excel stored the cell as a number. */
+const XLSX_TEXT_COLUMNS = new Set(["store", "product", "sku"]);
+
+/**
+ * Excel turns a typed barcode or product code into a number cell, which the row schema would
+ * reject as a missing value. Convert it back to text. A zero-padded format such as "000000"
+ * is applied, so the code matches what the user sees (and what a CSV export would contain).
+ */
+function numberCellAsText(value: number, numFmt: string | undefined): string {
+  const text = String(value);
+  return numFmt !== undefined && /^0+$/.test(numFmt) ? text.padStart(numFmt.length, "0") : text;
 }
 
 /**
@@ -339,7 +352,10 @@ async function parseExcelFile(filePath: string, now: Date): Promise<ParsedCsvExc
         assertCellLengthWithinLimit(value, `${filePath} row ${rowNumber} column ${header}`);
       }
       if (value !== undefined && value !== "") hasAnyValue = true;
-      obj[header] = value;
+      obj[header] =
+        typeof value === "number" && XLSX_TEXT_COLUMNS.has(header)
+          ? numberCellAsText(value, cell.numFmt)
+          : value;
     });
     if (hasAnyValue) {
       assertRowCountWithinLimit(rawRows.length + 1, filePath);

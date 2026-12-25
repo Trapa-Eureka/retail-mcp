@@ -1,6 +1,7 @@
 import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import ExcelJS from "exceljs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runConsolidatedScan, runFolderScan } from "../src/agent/folderScan.js";
 import { createTestWarehouse } from "../src/mocks/pglite.js";
@@ -271,6 +272,26 @@ Main Store,Water 500ml,SKU-WATER,100,28,2026-08-01,2026-08-29
     // Only Main Store/SKU-CHIPS (stock 2 < default threshold 5) is an alert target — the rest are safe.
     expect(result.alertCount).toBe(1);
     expect(result.alerts[0]?.variantId).toBe("SKU-CHIPS");
+  });
+
+  it("alerts from an XLSX file whose product codes are number cells", async () => {
+    const { warehouse } = await makeWarehouse();
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("Sheet1");
+    sheet.addRow(["store", "product", "sku", "stock_qty"]);
+    sheet.addRow(["Main Store", "Cola 500ml", 8801234567890, 1]);
+    await workbook.xlsx.writeFile(join(watchDir, "inventory.xlsx"));
+
+    const result = await runFolderScan(
+      {
+        warehouse,
+        clock: createFixedClock(NOW_ISO),
+        notificationProvider: createMockNotificationProvider(),
+      },
+      { watchDir, snapshotDir },
+    );
+
+    expect(result.alerts.map((a) => a.variantId)).toEqual(["8801234567890"]);
   });
 
   it("scanning twice in a row keeps the upsert idempotent (no duplicate load)", async () => {
