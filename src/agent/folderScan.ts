@@ -515,12 +515,18 @@ export interface FolderScanResult {
 // ── Daily digest watermark (TASKS T31, DATA-003) ─────────────────────────
 //
 // "If the file has not changed, do not resend no matter how many times cron runs, but once a day
-// (24 hours) guarantee one digest even with the same content" (SPEC §18, DESIGN §12.3) — not
+// (a DIGEST_WINDOW_MS window) guarantee one digest even with the same content" (SPEC §18, DESIGN §12.3) — not
 // complete silence but a "once-a-day cap". `{contentHash, lastSentAt}` is stored as JSON in
 // `sync_state` (existing table, free-form `resource` string) under the key
 // `csv_branch_digest:<absolute watchDir>` — no new schema is added.
 
-const DIGEST_WINDOW_MS = 24 * 60 * 60 * 1000;
+/**
+ * Deliberately shorter than a day: with exactly 24h, a daily cron that fires a few seconds earlier
+ * than yesterday (or across a 23-hour DST day) would be "unchanged" and that day's digest would be
+ * lost. 22h covers both. It does not cover a previous run delayed by more than 2h (e.g. a machine
+ * waking from sleep), and running cron more often than daily yields one digest about every 22h.
+ */
+const DIGEST_WINDOW_MS = 22 * 60 * 60 * 1000;
 
 interface DigestWatermark {
   contentHash: string;
@@ -553,8 +559,8 @@ function parseDigestWatermark(raw: string | null): DigestWatermark | null {
 
 /**
  * Pure decision — if there is no stored watermark or the content differs (= this scan is genuinely
- * new information), always process. If the content is the same, only check whether a day has
- * passed since the last processing.
+ * new information), always process. If the content is the same, only check whether
+ * DIGEST_WINDOW_MS has passed since the last processing.
  */
 function shouldSkipAsUnchanged(
   stored: DigestWatermark | null,
@@ -1011,6 +1017,19 @@ function parseCsvMode(): "branch" | "consolidated" {
   return raw;
 }
 
+/**
+ * The real provider (which demands RESEND_API_KEY/MAIL_FROM) is built only when this run can
+ * actually send (guardrail 1), so that a preview works before sending is set up. A live run still
+ * fails before scanning if the settings are missing.
+ */
+function createProviderFor(sendMode: "dry_run" | "live", confirm: boolean): NotificationProvider {
+  if (sendMode === "live" && confirm) return createResendEmailProvider();
+  return {
+    channel: "email",
+    send: () => Promise.reject(new Error("Sending is disabled in a preview (dry-run) run.")),
+  };
+}
+
 async function runBranchMain(clock: Clock, handle: { warehouse: Warehouse }): Promise<void> {
   const watchDir = process.env["CSV_WATCH_DIR"];
   if (!watchDir) {
@@ -1040,7 +1059,11 @@ async function runBranchMain(clock: Clock, handle: { warehouse: Warehouse }): Pr
   const runId = parseNamedArg(process.argv, "run-id");
 
   const result = await runFolderScan(
-    { warehouse: handle.warehouse, clock, notificationProvider: createResendEmailProvider() },
+    {
+      warehouse: handle.warehouse,
+      clock,
+      notificationProvider: createProviderFor(sendMode, confirm),
+    },
     {
       watchDir,
       snapshotDir,

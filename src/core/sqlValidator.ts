@@ -95,9 +95,130 @@ const FORBIDDEN_FUNCTION_CALLS = [
   "pg_ls_dir",
 ] as const;
 
-/** Strips comments for validation only — the SQL text used for actual execution is preserved as-is (the original is returned). */
+const IDENTIFIER_START = /[A-Za-z_\u0080-\uffff]/;
+const IDENTIFIER_PART = /[A-Za-z0-9_$\u0080-\uffff]/;
+const WHITESPACE = /[ \t\n\r\f\v]/;
+
+function unterminated(what: string): Error {
+  return new Error(`The SQL has a ${what} that is never closed. Close it and run again.`);
+}
+
+/** Index just past the `--` comment at `from` — it ends before a newline or a carriage return. */
+function skipLineComment(sql: string, from: number): number {
+  let i = from;
+  while (i < sql.length && sql[i] !== "\n" && sql[i] !== "\r") i++;
+  return i;
+}
+
+/** Index just past the block comment at `from`. Postgres block comments nest. */
+function skipBlockComment(sql: string, from: number): number {
+  let depth = 0;
+  let i = from;
+  while (i < sql.length) {
+    if (sql.startsWith("/*", i)) {
+      depth++;
+      i += 2;
+    } else if (sql.startsWith("*/", i)) {
+      depth--;
+      i += 2;
+      if (depth === 0) return i;
+    } else {
+      i++;
+    }
+  }
+  throw unterminated("block comment");
+}
+
+/**
+ * Postgres joins string pieces separated by whitespace/line comments that include a newline, and an
+ * E'...' string keeps its backslash escapes in the following pieces. Returns the index just past the
+ * next piece's opening quote, or null when the string does not continue.
+ */
+function findContinuation(sql: string, from: number): number | null {
+  let i = from;
+  let sawNewline = false;
+  while (i < sql.length) {
+    const c = sql[i]!;
+    if (WHITESPACE.test(c)) {
+      if (c === "\n" || c === "\r") sawNewline = true;
+      i++;
+    } else if (sql.startsWith("--", i)) {
+      i = skipLineComment(sql, i);
+    } else {
+      return c === "'" && sawNewline ? i + 1 : null;
+    }
+  }
+  return null;
+}
+
+/** Index just past the quoted string/identifier whose opening quote is at `from`. */
+function skipQuoted(sql: string, from: number, backslashEscapes: boolean): number {
+  const quote = sql[from]!;
+  let i = from + 1;
+  while (i < sql.length) {
+    if (backslashEscapes && sql[i] === "\\") {
+      i += 2;
+    } else if (sql[i] !== quote) {
+      i++;
+    } else if (sql[i + 1] === quote) {
+      i += 2;
+    } else {
+      const next = backslashEscapes ? findContinuation(sql, i + 1) : null;
+      if (next === null) return i + 1;
+      i = next;
+    }
+  }
+  throw unterminated(quote === "'" ? "string" : "quoted identifier");
+}
+
+/**
+ * Strips comments for validation only — the SQL text used for actual execution is preserved as-is
+ * (the original is returned). Comment markers inside strings, quoted identifiers and dollar quotes
+ * are not comments, so this follows the Postgres lexing rules (assuming the default
+ * `standard_conforming_strings=on`). Quoted contents are kept, so they are still checked.
+ */
 function stripSqlComments(sql: string): string {
-  return sql.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
+  let result = "";
+  let i = 0;
+  while (i < sql.length) {
+    const c = sql[i]!;
+    let end = i + 1;
+    if (sql.startsWith("--", i)) {
+      i = skipLineComment(sql, i);
+      result += " ";
+      continue;
+    }
+    if (sql.startsWith("/*", i)) {
+      i = skipBlockComment(sql, i);
+      result += " ";
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      end = skipQuoted(sql, i, false);
+    } else if (IDENTIFIER_START.test(c)) {
+      while (end < sql.length && IDENTIFIER_PART.test(sql[end]!)) end++;
+      const word = sql.slice(i, end).toLowerCase();
+      if (word === "e" && sql[end] === "'") {
+        end = skipQuoted(sql, end, true);
+      } else if (word === "u" && sql.startsWith('&"', end)) {
+        throw new Error(
+          'Unicode-escaped identifiers (U&"...") are not allowed in explore_sql. Write the name ' +
+            "as-is and run again.",
+        );
+      }
+    } else if (c === "$") {
+      // "$" opens a dollar quote only at the start of a token ("a$$" is an identifier, above).
+      const tag = /^\$(?:[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/.exec(sql.slice(i));
+      if (tag) {
+        const close = sql.indexOf(tag[0], i + tag[0].length);
+        if (close === -1) throw unterminated("dollar-quoted string");
+        end = close + tag[0].length;
+      }
+    }
+    result += sql.slice(i, end);
+    i = end;
+  }
+  return result;
 }
 
 /**
@@ -137,7 +258,7 @@ export function validateReadOnlySql(sql: string): string {
   }
 
   for (const fn of FORBIDDEN_FUNCTION_CALLS) {
-    if (new RegExp(`\\b${fn}\\s*\\(`, "i").test(withoutTrailingSemicolon)) {
+    if (new RegExp(`\\b${fn}"?\\s*\\(`, "i").test(withoutTrailingSemicolon)) {
       throw new Error(
         `The SQL contains a function call forbidden for security reasons ("${fn}(...)") — ` +
           "advisory lock, session setting and file/remote access functions cannot be called " +
