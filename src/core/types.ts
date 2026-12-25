@@ -255,7 +255,7 @@ export interface StockRow {
 
 /**
  * `unchanged` (TASKS T31, DATA-003) — in a CSV/Excel branch scan, when the file content hash equals
- * the one at the last send and the daily digest cap (24 hours) is not hit either, the run ends in
+ * the one at the last send and the daily digest cap (22-hour window) is not hit either, the run ends in
  * this status (quietly, without sending, summarising or rewriting the snapshot). The Loyverse path
  * (agent/reorder.ts) does not use this status.
  */

@@ -109,8 +109,8 @@ Register one line in cron on macOS/Linux (`crontab -e` opens an editor). An exam
 ```
 
 - `cd ~/retail-mcp` matters — it must run in the folder set up in step 2 to use the same settings and data.
-- If the file has not changed, the same alert is not sent again. However, even when the file stays the same, **one alert per day** is guaranteed so that you can tell when it has "silently stopped".
-- Running it more often (e.g. hourly) does not increase the number of emails, because of the rule above.
+- If the file has not changed, the same alert is not sent again within 22 hours. A daily run therefore sends **one alert per day** even when the file stays the same, so that you can tell when it has "silently stopped". (If one day's run is delayed by more than 2 hours, for example because the computer was asleep, the next on-time run may skip that day.)
+- Running it more often (e.g. hourly) does not send the same alert on every run: an unchanged file is sent about once every 22 hours.
 - When a run finishes it returns exit code `0`; if it stops due to an unhandled error, `1`. The log file (`scan.log`) contains, alongside the human-readable lines, one JSON line (`{"event":"folder_scan_completed", ...}`) that other tools can read.
 
 ### Where Data and Settings Live

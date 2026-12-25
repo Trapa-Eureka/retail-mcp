@@ -710,6 +710,36 @@ describe("runFolderScan — daily digest (DATA-003, TASKS T31)", () => {
     expect(notificationProvider.sent).toHaveLength(2);
   });
 
+  // A daily cron never fires at exactly the same instant: the next run can be a few seconds early,
+  // and on a spring-forward DST day the same wall-clock time is only 23 hours later.
+  it.each([
+    ["a few seconds short of 24 hours", 24 * 60 * 60 * 1000 - 5_000, "sent"],
+    ["23 hours (DST day) minus a few seconds", 23 * 60 * 60 * 1000 - 5_000, "sent"],
+    ["21 hours", 21 * 60 * 60 * 1000, "unchanged"],
+  ])("unchanged file, next live run after %s → %s", async (_label, elapsedMs, expected) => {
+    const { warehouse } = await makeWarehouse();
+    await writeFile(join(watchDir, "inventory.csv"), HAPPY_CSV, "utf8");
+    const notificationProvider = createMockNotificationProvider();
+    const opts = {
+      watchDir,
+      snapshotDir,
+      sendMode: "live" as const,
+      confirm: true,
+      recipient: "owner@example.com",
+    };
+    await runFolderScan(
+      { warehouse, clock: createFixedClock(NOW_ISO), notificationProvider },
+      { ...opts, runId: "run-1" },
+    );
+
+    const laterIso = new Date(new Date(NOW_ISO).getTime() + elapsedMs).toISOString();
+    const second = await runFolderScan(
+      { warehouse, clock: createFixedClock(laterIso), notificationProvider },
+      { ...opts, runId: "run-2" },
+    );
+    expect(second.status).toBe(expected);
+  });
+
   it("if the file content changes it is sent again without suppression, even within the same day", async () => {
     const { warehouse } = await makeWarehouse();
     await writeFile(join(watchDir, "inventory.csv"), HAPPY_CSV, "utf8");

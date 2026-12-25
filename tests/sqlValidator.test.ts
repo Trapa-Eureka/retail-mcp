@@ -125,4 +125,49 @@ describe("validateReadOnlySql (explore_sql first line of defense, TASKS T27)", (
     expect(() => validateReadOnlySql("select my_set_config(1) from stores")).not.toThrow();
     expect(() => validateReadOnlySql("select my_set_config_backup from stores")).not.toThrow();
   });
+
+  it.each([
+    "select '/*' as a, pg_advisory_lock(1), '*/' as b",
+    "select '--' as a, pg_advisory_lock(1)",
+    'select 1 as "/*", pg_advisory_lock(1), 2 as "*/"',
+    "select $$/*$$, pg_advisory_lock(1), $$*/$$",
+    "select $tag$ $$ /* $tag$, pg_advisory_lock(1), '*/'",
+    "select E'\\'/*', pg_advisory_lock(1), '*/'",
+    // A continued E string keeps backslash escapes in the next piece.
+    "select E'a'\n'\\'/*', pg_advisory_lock(1), '*/'",
+    "select E'a' -- c\n '\\'/*', pg_advisory_lock(1), '*/'",
+    // "$" inside an identifier does not open a dollar quote.
+    "select 1 as a$$, pg_advisory_lock(1), 2 as b$$",
+    // A line comment also ends at a carriage return.
+    "select 1 -- x\r, pg_advisory_lock(1)",
+    'select "pg_advisory_lock"(1)',
+    'select pg_catalog."pg_advisory_lock" /* c */ (1)',
+  ])("is not fooled into hiding a forbidden function call: %j", (sql) => {
+    expect(() => validateReadOnlySql(sql)).toThrow(/forbidden for security reasons/);
+  });
+
+  it("still sees a second statement after comment markers inside strings", () => {
+    expect(() => validateReadOnlySql("select '/*'; select '*/'")).toThrow(/single SQL statement/);
+  });
+
+  it("rejects unicode-escaped identifiers, which can spell any function name", () => {
+    expect(() => validateReadOnlySql('select U&"pg\\005Fadvisory_lock"(1)')).toThrow(/U&/);
+  });
+
+  it.each(["select 'abc", 'select "abc', "select $$abc", "select 1 /* abc", "select /* /* */ 1"])(
+    "rejects an unterminated string or comment: %j",
+    (sql) => {
+      expect(() => validateReadOnlySql(sql)).toThrow(/never closed/);
+    },
+  );
+
+  it.each([
+    "select '--not a comment' as a",
+    "select 'it''s /* fine */' as a",
+    "select /* outer /* inner */ still a comment: drop */ 1",
+    "select 1 as a$b, $$x -- y$$ as c",
+    "select E'a\\\\' as a -- delete",
+  ])("accepts a legitimate query: %j", (sql) => {
+    expect(validateReadOnlySql(sql)).toBe(sql);
+  });
 });
