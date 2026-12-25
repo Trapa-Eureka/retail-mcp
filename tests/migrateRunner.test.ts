@@ -1,4 +1,3 @@
-import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 import {
   checkPendingMigrations,
@@ -10,9 +9,10 @@ import {
   type SqlExecutor,
 } from "../scripts/migrate.js";
 import { LEGACY_RAW_CHECKSUMS } from "../src/adapters/migrationRunner.js";
+import { createEmptyTestDb } from "../src/mocks/pglite.js";
 
 function freshExecutor(): SqlExecutor {
-  const db = new PGlite();
+  const db = createEmptyTestDb();
   return createPgliteExecutor(db);
 }
 
