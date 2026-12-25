@@ -12,4 +12,15 @@ describe("createTestWarehouse", () => {
     expect(tableNames).toContain("sales_lines");
     expect(tableNames).toContain("agent_send_log");
   });
+
+  it("does not leak rows between instances, including ones created concurrently", async () => {
+    const [first, second] = await Promise.all([createTestWarehouse(), createTestWarehouse()]);
+    await first.exec("insert into stores (id, name) values ('s1', 'Main Store')");
+    const third = await createTestWarehouse();
+
+    for (const db of [second, third]) {
+      const { rows } = await db.query("select id from stores");
+      expect(rows).toEqual([]);
+    }
+  });
 });
