@@ -4,7 +4,7 @@
  * developer's DATABASE_URL, RESEND_API_KEY or SEND_MODE can never leak in (guardrails 1 and 2).
  */
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -59,6 +59,11 @@ describe("retail-mcp-scan CLI without a Resend key", () => {
     },
     60_000,
   );
+
+  it("writes the snapshot under CSV_SNAPSHOT_FILE_NAME", async () => {
+    await scan({ CSV_SNAPSHOT_FILE_NAME: "snapshot-downtown.csv" });
+    expect(await readdir(join(dir, "snapshot"))).toEqual(["snapshot-downtown.csv"]);
+  }, 60_000);
 
   it("an SCM failure with nothing low on stock ends with exit code 1", async () => {
     await writeFile(

@@ -82,6 +82,45 @@ function optionalDate(label: string) {
   );
 }
 
+/** A time without a zone (as some exports append) is ignored: periods are whole days. */
+const YEAR_FIRST_DATE = /^(\d{4})([-/.])(\d{1,2})\2(\d{1,2})([ T]\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?)?$/;
+const ISO_DATE_TIME_WITH_ZONE =
+  /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
+
+/** UTC midnight of the calendar day, or null when the day does not exist (e.g. 30 February). */
+function utcDay(year: number, month: number, day: number): Date | null {
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date : null;
+}
+
+function parseDateText(text: string): Date | null {
+  const plain = YEAR_FIRST_DATE.exec(text);
+  if (plain) return utcDay(Number(plain[1]), Number(plain[3]), Number(plain[4]));
+  const full = ISO_DATE_TIME_WITH_ZONE.exec(text);
+  if (full && utcDay(Number(full[1]), Number(full[2]), Number(full[3]))) return new Date(text);
+  return null;
+}
+
+/**
+ * Date text must be year-first (SPEC §12). `new Date()` reads "01/09/2026" as 9 January, which
+ * silently turns a day-first sales period into a much longer one. Non-text values (XLSX date
+ * cells) go to `optionalDate` unchanged.
+ */
+function yearFirstDate(label: string) {
+  return z.preprocess((value, ctx) => {
+    if (typeof value !== "string" || value.trim() === "") return value;
+    const date = parseDateText(value.trim());
+    if (date) return date;
+    ctx.addIssue({
+      code: "custom",
+      message:
+        `${label} "${value.trim()}" is not a date written year-first, such as 2026-09-01. ` +
+        "Day/month/year and month/day/year are not accepted — format the column as yyyy-mm-dd and save again.",
+    });
+    return z.NEVER;
+  }, optionalDate(label));
+}
+
 function optionalCurrencyCode() {
   return z.preprocess(
     blankToUndefined,
@@ -101,8 +140,8 @@ export const csvRowSchema = z
     sku: requiredTrimmedString("sku"),
     stock_qty: requiredNonNegativeNumber("stock_qty"),
     sales_qty: optionalNonNegativeNumber("sales_qty"),
-    period_start: optionalDate("period_start"),
-    period_end: optionalDate("period_end"),
+    period_start: yearFirstDate("period_start"),
+    period_end: yearFirstDate("period_end"),
     unit_price: optionalNonNegativeNumber("unit_price"),
     currency: optionalCurrencyCode(),
     low_stock_threshold: optionalNonNegativeNumber("low_stock_threshold"),

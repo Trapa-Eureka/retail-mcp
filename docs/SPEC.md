@@ -137,7 +137,7 @@ Instead of "free mapping" that takes the user's file as-is and infers columns, r
 | `sku` | Required | Must be unique per store+SKU |
 | `stock_qty` | Required | Current stock |
 | `sales_qty` | Optional | If present, sell-through / average daily sales can be computed (§2 approximation). If absent, threshold fallback (below) |
-| `period_start`/`period_end` | Optional (required if `sales_qty` is present) | Because this is a period total rather than receipt-level history, the period over which `sales_qty` was summed must be stated for average daily sales to be computable |
+| `period_start`/`period_end` | Optional (required if `sales_qty` is present) | Because this is a period total rather than receipt-level history, the period over which `sales_qty` was summed must be stated for average daily sales to be computable. Date text is year-first (`YYYY-MM-DD`; `/` or `.` also separate); day- or month-first text is rejected as ambiguous |
 | `unit_price`/`currency` | Optional | For displaying revenue. Amounts are not summed without a currency code (same principle as §9) |
 | `low_stock_threshold` | Optional | Per-product override. If absent, the global default is used |
 | `pack_size` | Optional (§14) | Units per pack/box, greater than 0. When present, the suggested reorder quantity is rounded up to a whole number of packs |
