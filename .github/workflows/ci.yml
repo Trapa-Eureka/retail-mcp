@@ -85,6 +85,21 @@ jobs:
         # src/core/tarballAuditPolicy.ts.
         run: npm run verify:pack -- --audit-unavailable=warn
 
+  # The Windows host id of the file lock (src/adapters/hostId.ts) comes from a real PowerShell query
+  # that no other job can run. Only that test file: the rest of the suite is unverified on Windows.
+  windows-host-id:
+    name: windows file lock host id
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx vitest run tests/fileLockHostId.test.ts
+
   # QA-002/003 — promote the coverage threshold to a required gate (core 90/90/90/85 + separate
   # per-risk-module thresholds, see vitest.config.ts). Not included in local `npm run check` (too
   # heavy, TESTING.md §8).

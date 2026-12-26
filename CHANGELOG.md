@@ -8,7 +8,7 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 
 ### Fixed
 
-- After a Wi-Fi or VPN change, the lock left by a crashed process was taken for another computer's and had to be deleted by hand. Locks now also record a hashed machine identifier. It works on a physical Mac whatever the network, and on Linux until the next reboot as long as the hostname stays the same; Windows and macOS virtual machines behave as before. A lock left by an earlier version still needs deleting by hand in that situation.
+- After a Wi-Fi or VPN change, the lock left by a crashed process was taken for another computer's and had to be deleted by hand. Locks now also record a hashed machine identifier. It works on a physical Mac whatever the network, and on Linux until the next reboot as long as the hostname stays the same, and likewise on Windows until the next reboot or system clock correction (there it starts PowerShell once per run); macOS virtual machines and Windows containers behave as before. A lock left by an earlier version still needs deleting by hand in that situation.
 - Two processes could open the same embedded database, silently losing writes: when `RETAIL_MCP_DATA_DIR` was spelled differently (trailing slash, symlink), when their locale or time zone differed (for example cron and a terminal), or when both reclaimed a crashed process's lock at once. **Stop all running retail-mcp processes when upgrading.**
 - A blank `RETAIL_MCP_DATA_DIR=` (as in `.env.example`) opened an in-memory database, so nothing was kept. It now means the default directory.
 - An unreachable `DATABASE_URL` server is reported with the cause instead of a blank line.
