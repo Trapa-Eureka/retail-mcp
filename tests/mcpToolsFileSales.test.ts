@@ -92,6 +92,55 @@ describe("on-demand reports over inventory-file sales", () => {
     expect(report.warnings.join("\n")).toContain("1 item(s) have no sales history");
   });
 
+  it("judges items without sales history by low_stock_threshold and says so", async () => {
+    await scan("A,Cola,COLA,1,,,,\nA,Tea,TEA,9,,,,\nA,Gum,GUM,7,28,2026-08-01,2026-08-29,\n");
+
+    const rows = (await inventoryStatusTool(deps, {})).rows;
+    const by = (v: string) => rows.find((r) => r.variant_id === v);
+    expect(by("COLA")).toMatchObject({
+      judged_by: "low_stock_threshold",
+      low_stock_threshold: 5,
+      below_threshold: true,
+    });
+    expect(by("TEA")).toMatchObject({ judged_by: "low_stock_threshold", below_threshold: false });
+    expect(by("GUM")?.judged_by).toBe("days_of_cover");
+    expect(by("GUM")?.below_threshold).toBeUndefined();
+
+    const custom = await inventoryStatusTool(
+      { ...deps, defaultLowStockThreshold: 10 },
+      { storeId: "A" },
+    );
+    expect(custom.rows.find((r) => r.variant_id === "TEA")).toMatchObject({
+      low_stock_threshold: 10,
+      below_threshold: true,
+    });
+  });
+
+  it("honors a default threshold of 0 (strict less-than like the scan email, so nothing is below)", async () => {
+    await scan("A,Cola,COLA,0,,,,\nA,Tea,TEA,1,,,,\n");
+    const rows = (await inventoryStatusTool({ ...deps, defaultLowStockThreshold: 0 }, {})).rows;
+    const by = (v: string) => rows.find((r) => r.variant_id === v);
+    expect(by("COLA")).toMatchObject({ low_stock_threshold: 0, below_threshold: false });
+    expect(by("TEA")).toMatchObject({ low_stock_threshold: 0, below_threshold: false });
+  });
+
+  it("prefers the per-item low_stock_threshold override and treats stock equal to it as not below", async () => {
+    await writeFile(
+      path.join(root, "watch", "inventory.csv"),
+      "store,product,sku,stock_qty,low_stock_threshold\nA,Cola,COLA,7,8\nA,Tea,TEA,8,8\nA,Gum,GUM,0,\n",
+    );
+    await runFolderScan(
+      { warehouse, clock, notificationProvider: createMockNotificationProvider() },
+      { watchDir: path.join(root, "watch"), snapshotDir: path.join(root, "snapshot") },
+    );
+
+    const rows = (await inventoryStatusTool(deps, {})).rows;
+    const by = (v: string) => rows.find((r) => r.variant_id === v);
+    expect(by("COLA")).toMatchObject({ low_stock_threshold: 8, below_threshold: true });
+    expect(by("TEA")).toMatchObject({ low_stock_threshold: 8, below_threshold: false });
+    expect(by("GUM")).toMatchObject({ low_stock_threshold: 5, below_threshold: true });
+  });
+
   it("applies the store and category filters to file sales", async () => {
     await scan("A,Cola,COLA,5,7,2026-09-01,2026-09-08,\nB,Tea,TEA,5,7,2026-09-01,2026-09-08,\n");
 

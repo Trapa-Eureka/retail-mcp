@@ -9,6 +9,20 @@ import { createFixedClock } from "../src/mocks/fixedClock.js";
 const ORIGINAL_ENV = { ...process.env };
 
 describe("resolveServerConfig", () => {
+  it("accepts CSV_DEFAULT_LOW_STOCK_THRESHOLD=0 (onboarding can write it) but rejects negatives", () => {
+    const base = { BUSINESS_TIMEZONE: "Asia/Manila" };
+    expect(
+      resolveServerConfig({ ...base, CSV_DEFAULT_LOW_STOCK_THRESHOLD: "0" })
+        .defaultLowStockThreshold,
+    ).toBe(0);
+    expect(() => resolveServerConfig({ ...base, CSV_DEFAULT_LOW_STOCK_THRESHOLD: "-1" })).toThrow(
+      /CSV_DEFAULT_LOW_STOCK_THRESHOLD/,
+    );
+    expect(() => resolveServerConfig({ ...base, STALE_THRESHOLD_HOURS: "0" })).toThrow(
+      /STALE_THRESHOLD_HOURS/,
+    );
+  });
+
   afterEach(() => {
     process.env = { ...ORIGINAL_ENV };
   });

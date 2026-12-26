@@ -26,6 +26,7 @@ import {
   mergeFileSales,
   noSalesHistoryWarning,
 } from "../core/fileSales.js";
+import { DEFAULT_LOW_STOCK_THRESHOLD } from "../core/metrics.js";
 import { computeFreshness, DEFAULT_STALE_THRESHOLD_HOURS } from "../core/freshness.js";
 import {
   DEFAULT_WINDOW_DAYS,
@@ -52,6 +53,8 @@ export interface QueryToolDeps {
   businessTimezone: string;
   /** Default DEFAULT_STALE_THRESHOLD_HOURS (24, adjustable via env STALE_THRESHOLD_HOURS). */
   staleThresholdHours?: number;
+  /** Global low-stock threshold for items with no sales history (env CSV_DEFAULT_LOW_STOCK_THRESHOLD, default 5). */
+  defaultLowStockThreshold?: number;
 }
 
 export interface CommonMeta {
@@ -234,6 +237,11 @@ export interface InventoryStatusRowOut {
   /** null = ∞ (infinite cover) — means no recent sales. */
   days_of_cover: number | null;
   warnings: string[];
+  /** Which rule judged this item (SPEC §12): the §2 days-of-cover logic, or the simple threshold when there is no sales history. */
+  judged_by: "days_of_cover" | "low_stock_threshold";
+  /** Only for judged_by="low_stock_threshold". */
+  low_stock_threshold?: number;
+  below_threshold?: boolean;
 }
 
 export interface InventoryStatusResult {
@@ -251,6 +259,7 @@ function toInventoryStatusRowOut(r: ReorderMetricRow): InventoryStatusRowOut {
     avg_daily_sales: r.avgDailySales,
     days_of_cover: r.daysOfCover,
     warnings: r.warnings,
+    judged_by: "days_of_cover",
   };
 }
 
@@ -275,6 +284,12 @@ export async function inventoryStatusTool(
 
   const unknown = itemsWithoutSalesHistory(salesAgg, stock, file, syncState);
   const unknownKeys = new Set([...unknown].map((u) => JSON.stringify([u.storeId, u.variantId])));
+  const products =
+    unknown.size > 0
+      ? await deps.warehouse.queryProducts([...new Set([...unknown].map((u) => u.variantId))])
+      : [];
+  const productByVariant = new Map(products.map((p) => [p.variantId, p]));
+  const defaultThreshold = deps.defaultLowStockThreshold ?? DEFAULT_LOW_STOCK_THRESHOLD;
   let rows = computeMetricsWithFileSales(salesAgg, stock, file, { windowDays });
   if (input.belowDaysCover !== undefined) {
     const threshold = input.belowDaysCover;
@@ -300,9 +315,18 @@ export async function inventoryStatusTool(
     rows: rows.map((r) => {
       const out = toInventoryStatusRowOut(r);
       // ∞ cover on an item with unknown sales must not read as "not selling, so safe".
-      return unknownKeys.has(JSON.stringify([r.storeId, r.variantId]))
-        ? { ...out, warnings: [...out.warnings, "No sales history for this item."] }
-        : out;
+      if (!unknownKeys.has(JSON.stringify([r.storeId, r.variantId]))) return out;
+      // SPEC §12: judge by the simple threshold and say so (per-item override first, else global default).
+      const override = productByVariant.get(r.variantId)?.lowStockThreshold;
+      const threshold =
+        override !== undefined && override !== null ? Number(override) : defaultThreshold;
+      return {
+        ...out,
+        warnings: [...out.warnings, "No sales history for this item."],
+        judged_by: "low_stock_threshold" as const,
+        low_stock_threshold: threshold,
+        below_threshold: r.inStock < threshold,
+      };
     }),
     meta: buildMeta(
       deps.clock,
