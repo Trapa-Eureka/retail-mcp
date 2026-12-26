@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { acquireFileLock, FileLockBusyError } from "../src/adapters/fileLock.js";
-import { resolveHostId, type HostIdSources } from "../src/adapters/hostId.js";
+import {
+  commandEnv,
+  resolveHostId,
+  systemSources,
+  type HostIdSources,
+} from "../src/adapters/hostId.js";
 
 /** The MAC address and, on macOS, the hostname follow the network the PC is on. */
 describe("fileLock — the same PC after a network change", () => {
@@ -110,6 +115,55 @@ describe("resolveHostId", () => {
     expect(resolveHostId(sources({ hostname: () => "other" }))).not.toBe(base);
   });
 
+  const guid = "01234567-89ab-cdef-0123-456789abcdef";
+  const win = (out: string, name = "pc"): HostIdSources =>
+    sources({ platform: "win32", run: () => out, hostname: () => name });
+
+  it("windows: differs after a reboot, between cloned installs and between computer names", () => {
+    const base = resolveHostId(win(`${guid}|638700000000000001\r\n`));
+    expect(base).toBeDefined();
+    expect(resolveHostId(win(`${guid}|638700000000000001`))).toBe(base);
+    expect(resolveHostId(win(`${guid}|638700000000000002`))).not.toBe(base);
+    expect(resolveHostId(win(`${guid.replace("0", "f")}|638700000000000001`))).not.toBe(base);
+    expect(resolveHostId(win(`${guid}|638700000000000001`, "other"))).not.toBe(base);
+  });
+
+  it.each(["container", "", `${guid}|`, "|638700000000000001", `WARNING\n${guid}|1`])(
+    "windows: gives no id for the output %j",
+    (out) => {
+      expect(resolveHostId(win(out))).toBeUndefined();
+    },
+  );
+
+  it("windows: drops an inherited PSModulePath, however it is spelled", () => {
+    const env = { PSModulePath: "a", psmodulepath: "b", Path: "c" };
+    expect(commandEnv(env, "win32")).toEqual({ Path: "c" });
+    expect(commandEnv(env, "linux")).toBe(env);
+  });
+
+  // Runs in the Windows CI job only: the real PowerShell query, which the fakes above cannot check.
+  it.runIf(process.platform === "win32")(
+    "windows: the real query gives the same id twice",
+    () => {
+      // What PowerShell said (without the MachineGuid), so that a failure in CI can be diagnosed.
+      let said = "not run";
+      const run: HostIdSources["run"] = (file, args) => {
+        try {
+          const out = systemSources.run(file, args);
+          said = out.replace(/[0-9a-f-]{36}/i, "<guid>");
+          return out;
+        } catch (err) {
+          said = String(err);
+          throw err;
+        }
+      };
+      const first = resolveHostId({ ...systemSources, run });
+      expect(first, said).toMatch(/^[0-9a-f]{64}$/);
+      expect(resolveHostId()).toBe(first);
+    },
+    30_000,
+  );
+
   it("is undefined, never an error, when the platform gives nothing usable", () => {
     const fail = (): never => {
       throw new Error("ENOENT");
@@ -117,7 +171,7 @@ describe("resolveHostId", () => {
     expect(resolveHostId(sources({ readFile: fail }))).toBeUndefined();
     expect(resolveHostId(sources({ readFile: () => "\n" }))).toBeUndefined();
     expect(resolveHostId(sources({ platform: "darwin", run: fail }))).toBeUndefined();
-    expect(resolveHostId(sources({ platform: "win32" }))).toBeUndefined();
+    expect(resolveHostId(sources({ platform: "win32", run: fail }))).toBeUndefined();
     expect(resolveHostId(sources({ platform: "freebsd" }))).toBeUndefined();
   });
 });
