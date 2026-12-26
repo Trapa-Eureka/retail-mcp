@@ -38,6 +38,7 @@ import {
   type CsvMetricsOptions,
   type StockReconciliationRow,
 } from "../core/metrics.js";
+import { keepOtherBranchValues } from "../core/consolidatedProducts.js";
 import { CSV_STORE_RESOURCE_PREFIX } from "../core/freshness.js";
 import { mapScmRowsToPurchaseReceipts } from "../core/scmSchema.js";
 import { exportSnapshotCsv } from "../core/snapshotExport.js";
@@ -1002,15 +1003,39 @@ export async function runConsolidatedScan(
   const results: ConsolidatedFileResult[] = [];
   const filesByStore = new Map<string, string[]>();
 
+  const fail = (file: string, err: unknown): void => {
+    results.push({
+      file,
+      status: "failed",
+      itemCount: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  };
+
+  // Every file is parsed before any is loaded: whether a blank threshold/pack size clears the
+  // stored value depends on the other files (see keepOtherBranchValues).
+  const readable: { fileName: string; parsed: ParsedCsvExcelFile; modifiedAt: Date }[] = [];
   for (const { fullPath } of files) {
     const fileName = path.basename(fullPath);
-    const resource = `csv_branch:${fileName}`;
     try {
       const parsed = await parseInventoryFile(fullPath, now);
       const modifiedAt = (await stat(fullPath)).mtime;
+      readable.push({ fileName, parsed, modifiedAt });
+    } catch (err) {
+      fail(fileName, err);
+    }
+  }
+  const productsByFile = keepOtherBranchValues(
+    readable.map((r) => r.parsed.products),
+    readable.length === files.length,
+  );
+
+  for (const [index, { fileName, parsed, modifiedAt }] of readable.entries()) {
+    const resource = `csv_branch:${fileName}`;
+    try {
       await deps.warehouse.transaction(async (tx) => {
         await tx.upsertStores(parsed.stores);
-        await tx.upsertProducts(parsed.products);
+        await tx.upsertProducts(productsByFile[index]!);
         await tx.upsertInventory(parsed.inventory);
         await tx.upsertSalesPeriodAgg(parsed.salesPeriodAgg);
         // tombstone (TASKS T31, DATA-002) — this single branch snapshot file is the authoritative
@@ -1030,12 +1055,7 @@ export async function runConsolidatedScan(
     } catch (err) {
       // Record only this file as failed and continue — this file's own transaction rolled back so
       // there is no partial load, and the other branch files' loads/watermarks are unaffected.
-      results.push({
-        file: fileName,
-        status: "failed",
-        itemCount: 0,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      fail(fileName, err);
     }
   }
 

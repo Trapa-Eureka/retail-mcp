@@ -13,6 +13,7 @@
  * (a zod object silently ignores undefined keys; it is not strict).
  */
 import { z } from "zod";
+import { parseDateText } from "./csvSchema.js";
 import type { PurchaseReceiptRow } from "./types.js";
 
 function blankToUndefined(v: unknown): unknown {
@@ -34,8 +35,28 @@ function optionalTrimmedString(label: string) {
   return z.preprocess(blankToUndefined, z.string().trim().min(1, `${label} is empty.`).optional());
 }
 
+/** "2026. 9. 1." — how Google Sheets writes dates in the Korean locale. */
+const SPACED_YEAR_FIRST_DATE = /^(\d{4})\. (\d{1,2})\. (\d{1,2})\.?$/;
+
+/** Same year-first rule as the inventory file (SPEC §12): `new Date()` reads a day-first
+ * "01/09/2026" as 9 January and reads slash or dot dates in the machine's timezone. */
 function requiredDate(label: string) {
-  return z.preprocess(blankToUndefined, z.coerce.date({ error: `${label} must be a date.` }));
+  return z.preprocess(
+    (value, ctx) => {
+      const text = typeof value === "string" ? value.trim() : "";
+      if (text === "") return undefined;
+      const date = parseDateText(text.replace(SPACED_YEAR_FIRST_DATE, "$1.$2.$3"));
+      if (date) return date;
+      ctx.addIssue({
+        code: "custom",
+        message:
+          `${label} "${text}" is not a date written year-first, such as 2026-09-01. ` +
+          "Day/month/year and month/day/year are not accepted — format the column as yyyy-mm-dd and export again.",
+      });
+      return z.NEVER;
+    },
+    z.date({ error: `${label} is a required column.` }),
+  );
 }
 
 function requiredPositiveNumber(label: string) {
