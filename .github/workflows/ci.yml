@@ -41,9 +41,9 @@ jobs:
   # README/DESIGN §12.8 already document (Node 20+, macOS verified, Linux unverified, **Windows
   # explicitly unverified** — the `ps`-based OPS-002 auxiliary signal in fileLock.ts does not exist on
   # Windows and only falls back, so it is not in the matrix). Runs Node 20 (the minimum supported
-  # version declared by engines.node, still receiving security patches as of 2026-09-03, EOL 2027-04)
-  # together with 22 (the next maintenance LTS). CI running on a Linux runner (ubuntu-latest) by
-  # itself resolves "Linux unverified".
+  # version declared by engines.node; upstream end-of-life was 2026-04-30, so keeping or dropping it
+  # is a support-range decision) together with 22 (maintenance LTS). CI running on a Linux runner
+  # (ubuntu-latest) by itself resolves "Linux unverified".
   test:
     name: test (${{ matrix.os }}, node ${{ matrix.node }})
     # SR2-CI-003 (second adversarial review) — upper bound for the whole job. Vitest's
