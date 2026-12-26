@@ -38,7 +38,11 @@ import {
   type CsvMetricsOptions,
   type StockReconciliationRow,
 } from "../core/metrics.js";
-import { keepOtherBranchValues } from "../core/consolidatedProducts.js";
+import {
+  findValueConflicts,
+  keepOtherBranchValues,
+  type ValueConflict,
+} from "../core/consolidatedProducts.js";
 import { CSV_STORE_RESOURCE_PREFIX } from "../core/freshness.js";
 import { mapScmRowsToPurchaseReceipts } from "../core/scmSchema.js";
 import { exportSnapshotCsv } from "../core/snapshotExport.js";
@@ -970,6 +974,8 @@ export interface ConsolidatedScanResult {
    * after a rename) — each file overwrites the other's stock for that store.
    */
   duplicateStores: { storeId: string; files: string[] }[];
+  /** SKUs whose threshold/pack size differs between loaded files — only one value can be stored. */
+  valueConflicts: ValueConflict[];
 }
 
 export interface ConsolidatedScanDeps {
@@ -1002,6 +1008,7 @@ export async function runConsolidatedScan(
   const now = deps.clock.now();
   const results: ConsolidatedFileResult[] = [];
   const filesByStore = new Map<string, string[]>();
+  const loaded: { fileName: string; products: ProductRow[] }[] = [];
 
   const fail = (file: string, err: unknown): void => {
     results.push({
@@ -1049,6 +1056,7 @@ export async function runConsolidatedScan(
         await recordStoreScans(tx, parsed.stores, modifiedAt, now);
       });
       results.push({ file: fileName, status: "success", itemCount: parsed.inventory.length });
+      loaded.push({ fileName, products: parsed.products });
       for (const { id } of parsed.stores) {
         filesByStore.set(id, [...(filesByStore.get(id) ?? []), fileName]);
       }
@@ -1067,6 +1075,7 @@ export async function runConsolidatedScan(
     files: results,
     ok: results.every((r) => r.status === "success"),
     duplicateStores,
+    valueConflicts: findValueConflicts(loaded),
   };
 }
 
@@ -1207,6 +1216,14 @@ async function runConsolidatedMain(clock: Clock, handle: { warehouse: Warehouse 
         "overwrite each other. Delete the outdated file, or give each branch its own store name.",
     );
   }
+  for (const c of result.valueConflicts) {
+    const column = c.field === "packSize" ? "pack_size" : "low_stock_threshold";
+    const values = c.values.map((v) => `${v.value} in ${v.files.join(", ")}`).join("; ");
+    console.warn(
+      `  warning: sku "${c.variantId}" has different ${column} values (${values}) — HQ keeps one ` +
+        `value per sku, and ${c.keptValue} is stored now. Make the branch files agree.`,
+    );
+  }
   // OPS-005 — HQ consolidated mode processes files independently, so it has no single runId
   // concept by nature (see the docs above) — a new correlation id for this batch run is created
   // for logging only.
@@ -1216,6 +1233,7 @@ async function runConsolidatedMain(clock: Clock, handle: { warehouse: Warehouse 
     status: result.ok ? "success" : "failed",
     fileCount: result.files.length,
     failedCount: failed.length,
+    valueConflictCount: result.valueConflicts.length,
   });
 }
 
