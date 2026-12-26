@@ -51,7 +51,7 @@ The questions come in this order.
 3. **Store or branch name** — how this store should appear in alerts, e.g. `Downtown Store`. It is written into the `store` column of the example file. Store and product names are never fixed in the tool: every row of your inventory file carries its own `store` and `product` values, so a single file can hold several stores.
 4. **Folder to watch** — the folder where you will put inventory files. Example: `~/retail-mcp/watch`. It is created if it does not exist.
 5. **Snapshot folder** — the folder where the tool writes its result files. It must be a **different** folder from the watch folder. Example: `~/retail-mcp/snapshot`.
-6. **Default low-stock threshold** — products with no sales history are flagged when their stock is at or below this quantity. If unsure, press Enter (default 5).
+6. **Default low-stock threshold** — products with no sales history are flagged when their stock is below this quantity. If unsure, press Enter (default 5).
 7. **Email to receive alerts** — your own address.
 8. **Resend API key (optional)** — you can skip this with Enter for now (preview only). You fill it in at step 5. If you enter a key, the sender address is asked next.
 9. **Business timezone** — the store's timezone, e.g. `Asia/Manila`. Press Enter to take the value shown as the default. It is saved as `BUSINESS_TIMEZONE`.
@@ -90,9 +90,9 @@ Emails go out through a sending service called Resend. Steps:
 1. Sign up at https://resend.com → issue a key under **API Keys** (starts with `re_`). Treat this key like a password.
 2. Decide the **sender address**. Resend requires you to verify a domain you own (by adding DNS records) before you can send from an address on that domain to anyone. If you have no domain, you can use the test sender address Resend provides to send **only to the email you signed up with** (see "Send test emails" in the Resend docs). For a single branch where you receive the emails yourself, this is enough.
 3. Put it into the settings — either:
-   - Run `retail-mcp-onboard` again, enter the key at question 8, then enter the sender address (existing settings are preserved). Or
-   - Open `.env` in a text editor and fill in the `RESEND_API_KEY=` and `MAIL_FROM=` lines.
-4. Change `SEND_MODE=dry_run` in `.env` to **`SEND_MODE=live`**.
+   - Run `retail-mcp-onboard` again, enter the key at question 8, then enter the sender address. Settings it does not ask about are kept, but answer the other questions again as before (Enter at question 6 sets the threshold back to 5). Or
+   - Open `.env` in a text editor and fill in the `RESEND_API_KEY=` and `MAIL_FROM=` lines (add them if they are not there).
+4. Set **`SEND_MODE=live`** in `.env` (onboarding does not write this line, so add it if it is not there).
 5. **Run it manually the first time** to confirm the email actually arrives:
 
 ```bash
@@ -125,13 +125,13 @@ Register one line in cron on macOS/Linux (`crontab -e` opens an editor). An exam
 
 - **"… .lock is already in use by process …"** — two instances of the tool are running at the same time in the same folder. Wait for one to finish. If it keeps appearing even though the process has clearly died, confirm that retail-mcp is not running on any computer, then **only delete** the `.lock` file named in the message (do not edit or replace its contents).
 - **"no inventory file found (.csv/.xlsx)"** — check that there is a `.csv`/`.xlsx` file in the watch folder and that the folder path matches `CSV_WATCH_DIR` in `.env`.
-- **The email ends as "unknown whether it was sent (unknown)"** — the network dropped mid-response. Check in the Resend dashboard whether it actually went out; if not, re-run with the `run_id` value from the log passed as-is: `retail-mcp-scan --confirm --run-id=<that value>`. Resend prevents duplicate sends for the same run_id, but only **within 23 hours**. After that, the tool refuses and tells you to start a new run.
+- **The email ends as "unknown whether it was sent (unknown)"** — the network dropped mid-response. Check in the Resend dashboard whether it actually went out; if not, re-run with that attempt's `run_id` passed as-is: `retail-mcp-scan --confirm --run-id=<that value>` (the failed run does not print it; it is recorded in the `agent_send_log` table). Resend prevents duplicate sends for the same run_id, but only **within 23 hours**. After that, the tool refuses and tells you to start a new run.
 - **Upgrade**: `npm install -g @shiz_son/retail-mcp@latest`. Your data is kept as-is.
 - **Uninstall**: `npm uninstall -g @shiz_son/retail-mcp`. Settings (`.env`) and data (`.retail-mcp/`) remain, so delete the folder yourself if you no longer need them.
 
 ### (Optional) Consolidating Multiple Branches — HQ Mode
 
-Once each branch runs the procedure above, a standard-format inventory snapshot appears in its snapshot folder. Collect those files into one folder (any method you already use — shared-drive sync, saving email attachments, etc.) and HQ can query them in consolidated form. Every branch writes the same name, `snapshot.csv`, so give each one its own name in the collection folder (for example `downtown.csv`). When two files cover the same store, the one modified later wins.
+Once each branch runs the procedure above, a standard-format inventory snapshot appears in its snapshot folder. Collect those files into one folder (any method you already use — shared-drive sync, saving email attachments, etc.) and HQ can query them in consolidated form. When two files cover the same store, the one modified later wins.
 
 Each branch needs its own snapshot file name, or the files overwrite each other. Onboarding sets one (`CSV_SNAPSHOT_FILE_NAME` in `.env`, e.g. `snapshot-downtown-3fa9c1.csv`). A branch set up before this setting keeps writing `snapshot.csv`: run `retail-mcp-onboard` again or add `CSV_SNAPSHOT_FILE_NAME` yourself, then delete the old `snapshot.csv` from the snapshot and collection folders. HQ mode warns when one store appears in two files. `low_stock_threshold` and `pack_size` are stored once per SKU, so HQ mode also warns when branch files give different values.
 
@@ -145,7 +145,7 @@ HQ mode does not send alert emails; it only collects data. Query it via "Query f
 
 ### (Optional) Receipts and Reconciliation
 
-If you manage orders and receipts in Google Sheets or similar, download that sheet as CSV and put it in the `SCM_RECEIPTS_DIR` folder from `.env`. The next scan compares "expected inventory based on the receipts ledger" against actual inventory and, if there is a discrepancy, includes it in the same alert email. The detailed format is in `docs/SPEC.md` §16. Write the `date` column year first (`2026-09-01`); day- or month-first dates such as `01/09/2026` are rejected.
+If you manage orders and receipts in Google Sheets or similar, download that sheet as CSV and put it in the `SCM_RECEIPTS_DIR` folder from `.env`. The next scan reads it, but since there is no way to enter an opening stock count yet, discrepancies against actual inventory are not listed; an alert email only carries a one-line "reference only" note. The detailed format is in `docs/SPEC.md` §16. Write the `date` column year first (`2026-09-01`); day- or month-first dates such as `01/09/2026` are rejected.
 
 ---
 
@@ -177,7 +177,7 @@ npm run onboard            # = retail-mcp-onboard
 npm run agent:folder-scan  # = retail-mcp-scan (dry_run by default; live send requires SEND_MODE=live + --confirm)
 npm run dev                # = retail-mcp (MCP server over stdio)
 npm run agent:reorder      # = retail-mcp-reorder (Loyverse path)
-npm run migrate            # apply the schema to an external DATABASE_URL (run by a human only)
+npm run migrate            # apply the schema to an external DATABASE_URL set in the shell, not read from .env (run by a human only)
 npm run cleanup            # clean up logs/snapshots past the retention period (dry-run by default, run with --confirm)
 npm run smoke              # manual smoke against real Loyverse + real DB (humans only)
 npm run verify:pack        # fresh-install of the published tarball + run all 5 bins + audit (release gate)
@@ -215,15 +215,15 @@ retail-mcp-migrate            # dry-run (default): shows only the target host/db
 retail-mcp-migrate --confirm  # actually apply
 ```
 
-If you run any other command while the schema is missing or only partially applied, it stops immediately with an error that points you to this command instead of a raw Postgres error. Run the query tools under a read-only DB role, and when enabling `sync_now`/`explore_sql`, use a dedicated role without permission to execute dangerous functions (`docs/DESIGN.md` §11.4·§12.4).
+If you run `retail-mcp-scan`, `retail-mcp-reorder` or `retail-mcp` while the schema is missing or only partially applied, it stops immediately with an error that points you to this command instead of a raw Postgres error. Run the query tools under a read-only DB role, and when enabling `sync_now`/`explore_sql`, use a dedicated role without permission to execute dangerous functions (`docs/DESIGN.md` §11.4·§12.4).
 
 ### Loyverse POS Path (v0.1 — implemented, production deployment on hold until the pilot is confirmed)
 
 This path syncs sales and inventory from the POS API and sends reorder suggestion emails. `.env` needs `LOYVERSE_API_TOKEN`, `BUSINESS_TIMEZONE`, `RESEND_API_KEY`/`MAIL_FROM`/`REPORT_RECIPIENT`, and (for summary sentences) `ANTHROPIC_API_KEY`. The CSV path does not need an Anthropic key.
 
-1. Fill in `.env` → (if using an external DB) `retail-mcp-migrate --confirm` → `npm run smoke` (always dry-run) to confirm that sync, queries, and the agent connect.
+1. Fill in `.env` → (if using an external DB) `retail-mcp-migrate --confirm` → `npm run smoke` (repository only, needs `DATABASE_URL`; always dry-run) to confirm that sync, queries, and the agent connect.
 2. For the first live send, switch to `SEND_MODE=live`, then have **a human run** `retail-mcp-reorder --sync --confirm` (repository: `npm run agent:reorder -- --sync --confirm`) once, confirm arrival, and only then register it with the scheduler.
-3. Check before sending: that `BUSINESS_TIMEZONE` is the store's actual timezone (the basis for all period calculations; DB storage is UTC), and that `data_last_synced_at` from `sync_status` is recent (default stale threshold 24 hours, `STALE_THRESHOLD_HOURS`).
+3. Check before sending: that `BUSINESS_TIMEZONE` is the store's actual timezone (the basis for all period calculations; DB storage is UTC), and that each `last_synced_at` from `sync_status` is recent (stale threshold 24 hours; `STALE_THRESHOLD_HOURS` changes it for the MCP query tools only, not for `retail-mcp-reorder`).
 
 ```bash
 # crontab -e — sync + reorder suggestions every Monday at 07:00
@@ -246,7 +246,7 @@ With macOS `launchd`, put the same command in `ProgramArguments` of `~/Library/L
 
 **Backup/restore**: Embedded PGlite is plain files under `RETAIL_MCP_DATA_DIR` (default `.retail-mcp/data/`). Stop the process and copy the whole directory to back up; restore it to a new location and point the same environment variable at it to recover. For an external DB, use that service's managed backups.
 
-**Structured logs and exit codes**: `retail-mcp-scan`/`retail-mcp-reorder` write, separately from the human-readable completion line, one JSON line (`{event, runId, status, ...}`) to stdout per run. `0` on completion, `1` when aborted by an unhandled exception. The MCP server does not write this log because its stdout is reserved for the protocol.
+**Structured logs and exit codes**: `retail-mcp-scan`/`retail-mcp-reorder` write, separately from the human-readable completion line, one JSON line (`{event, runId, status, ...}`) to stdout per run. `0` on completion, `1` when aborted by an unhandled exception; `retail-mcp-scan` also returns `1` when the receipts (SCM) file could not be processed or (HQ mode) a branch file failed to load. The MCP server does not write this log because its stdout is reserved for the protocol.
 
 **Permission separation**: The five query tools are read-only; `sync_now` (`SYNC_TOOL_ENABLED`) and `explore_sql` (`EXPLORE_SQL_ENABLED`) are disabled by default. `explore_sql` is guarded by a function blocklist + `BEGIN READ ONLY`, but blocking side effects such as advisory locks requires a dedicated DB role, and since role separation is impossible in embedded PGlite it can be enabled there only by explicitly setting `EXPLORE_SQL_ALLOW_PGLITE=true`.
 
