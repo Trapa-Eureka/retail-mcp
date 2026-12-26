@@ -133,7 +133,7 @@ Register one line in cron on macOS/Linux (`crontab -e` opens an editor). An exam
 
 Once each branch runs the procedure above, a standard-format inventory snapshot appears in its snapshot folder. Collect those files into one folder (any method you already use — shared-drive sync, saving email attachments, etc.) and HQ can query them in consolidated form.
 
-Each branch needs its own snapshot file name, or the files overwrite each other. Onboarding sets one (`CSV_SNAPSHOT_FILE_NAME` in `.env`, e.g. `snapshot-downtown-3fa9c1.csv`). A branch set up before this setting keeps writing `snapshot.csv`: run `retail-mcp-onboard` again or add `CSV_SNAPSHOT_FILE_NAME` yourself, then delete the old `snapshot.csv` from the snapshot and collection folders. HQ mode warns when one store appears in two files.
+Each branch needs its own snapshot file name, or the files overwrite each other. Onboarding sets one (`CSV_SNAPSHOT_FILE_NAME` in `.env`, e.g. `snapshot-downtown-3fa9c1.csv`). A branch set up before this setting keeps writing `snapshot.csv`: run `retail-mcp-onboard` again or add `CSV_SNAPSHOT_FILE_NAME` yourself, then delete the old `snapshot.csv` from the snapshot and collection folders. HQ mode warns when one store appears in two files. `low_stock_threshold` and `pack_size` are stored once per SKU, so HQ mode also warns when branch files give different values.
 
 ```bash
 mkdir -p ~/retail-mcp-hq && cd ~/retail-mcp-hq

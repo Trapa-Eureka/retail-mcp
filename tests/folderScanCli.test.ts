@@ -65,6 +65,23 @@ describe("retail-mcp-scan CLI without a Resend key", () => {
     expect(await readdir(join(dir, "snapshot"))).toEqual(["snapshot-downtown.csv"]);
   }, 60_000);
 
+  it("HQ mode warns about a threshold that differs between branch files", async () => {
+    await mkdir(join(dir, "collect"));
+    const header = "store,product,sku,stock_qty,low_stock_threshold\n";
+    await writeFile(join(dir, "collect", "a.csv"), `${header}Main,Cola,SKU-COLA,10,8\n`, "utf8");
+    await writeFile(join(dir, "collect", "b.csv"), `${header}North,Cola,SKU-COLA,5,3\n`, "utf8");
+
+    const { stderr } = await scan({
+      CSV_MODE: "consolidated",
+      CSV_COLLECT_DIR: join(dir, "collect"),
+    });
+
+    expect(stderr).toContain(
+      'sku "SKU-COLA" has different low_stock_threshold values (8 in a.csv; 3 in b.csv)',
+    );
+    expect(stderr).toContain("3 is stored now");
+  }, 60_000);
+
   it("an SCM failure with nothing low on stock ends with exit code 1", async () => {
     await writeFile(
       join(dir, "watch", "inventory.csv"),

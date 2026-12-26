@@ -34,3 +34,41 @@ export function keepOtherBranchValues(
     }),
   );
 }
+
+export interface ValueConflict {
+  variantId: string;
+  field: (typeof FIELDS)[number];
+  /** Distinct values with the files that have them, in load order. */
+  values: { value: string; files: string[] }[];
+  /** The value of the last file loaded, i.e. the one left stored. */
+  keptValue: string;
+}
+
+/** SKUs for which files give different (non-blank) thresholds or pack sizes. `files` is in load order. */
+export function findValueConflicts(
+  files: { fileName: string; products: ProductRow[] }[],
+): ValueConflict[] {
+  const seen = new Map<string, ValueConflict>();
+  for (const { fileName, products } of files) {
+    for (const product of products) {
+      for (const field of FIELDS) {
+        const raw = product[field];
+        if (raw == null) continue;
+        const value = String(raw);
+        const key = JSON.stringify([field, product.variantId]);
+        const entry = seen.get(key) ?? {
+          variantId: product.variantId,
+          field,
+          values: [],
+          keptValue: value,
+        };
+        seen.set(key, entry);
+        entry.keptValue = value;
+        const same = entry.values.find((v) => v.value === value);
+        if (same) same.files.push(fileName);
+        else entry.values.push({ value, files: [fileName] });
+      }
+    }
+  }
+  return [...seen.values()].filter((c) => c.values.length > 1);
+}

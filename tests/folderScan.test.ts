@@ -1080,6 +1080,48 @@ describe("runConsolidatedScan (HQ consolidated mode, TASKS T20)", () => {
       expect(await valuesOf(warehouse)).toEqual(["8", "24"]);
     });
 
+    it("reports values that differ between branches and which one is stored", async () => {
+      const { warehouse } = await makeWarehouse();
+      const result = await scanWith(warehouse, {
+        "a.csv": filled,
+        "b.csv": `${header}North,Cola,SKU-COLA,5,3,24\n`,
+        "c.csv": `${header}South,Cola,SKU-COLA,5,8,\n`,
+      });
+      expect(result.ok).toBe(true);
+      expect(result.valueConflicts).toEqual([
+        {
+          variantId: "SKU-COLA",
+          field: "lowStockThreshold",
+          values: [
+            { value: "8", files: ["a.csv", "c.csv"] },
+            { value: "3", files: ["b.csv"] },
+          ],
+          keptValue: "8",
+        },
+      ]);
+      expect(await valuesOf(warehouse)).toEqual(["8", "24"]);
+    });
+
+    it("reports a differing pack size, but not blanks, equal numbers or an unreadable file", async () => {
+      const { warehouse } = await makeWarehouse();
+      const quiet = await scanWith(warehouse, {
+        "a.csv": filled,
+        "b.csv": blank,
+        "c.csv": `${header}South,Cola,SKU-COLA,5,8.0,24\n`,
+        "d.csv": `${header},Cola,SKU-COLA,5,1,1\n`,
+      });
+      expect(quiet.valueConflicts).toEqual([]);
+
+      const result = await scanWith(warehouse, {
+        "a.csv": filled,
+        "b.csv": `${header}North,Cola,SKU-COLA,5,8,12\n`,
+      });
+      expect(result.valueConflicts).toEqual([
+        expect.objectContaining({ field: "packSize", keptValue: "12" }),
+      ]);
+      expect(await valuesOf(warehouse)).toEqual(["8", "12"]);
+    });
+
     it("clears the values once every branch file leaves them blank", async () => {
       const { warehouse } = await makeWarehouse();
       await scanWith(warehouse, { "a.csv": filled, "b.csv": blank });
