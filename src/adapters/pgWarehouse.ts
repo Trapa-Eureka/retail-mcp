@@ -137,20 +137,27 @@ async function upsertStoresOn(session: DbSession, rows: StoreRow[]): Promise<voi
  * `low_stock_threshold`/`pack_size` distinguish three states (006 DATA-005, TASKS T33, see the
  * `ProductRow` docs in `core/types.ts`) — `undefined` (this upsert batch carries no information
  * about the field → keep the existing value), `null` (explicit clear → overwrite with null), a
- * value (set to that value). Whether a column is present in the file is a property of the file
- * header, so it does not vary row by row within one batch (one file) — either all rows are
- * undefined or none are. Therefore the SET clause itself is chosen once per batch by asking
- * "is there at least one row with any information about this field": if so, always overwrite
- * with `excluded.x`, so a null is applied as-is (clear); if not, leave `products.x` (itself) so
- * the existing value is preserved — `coalesce` is no longer needed, since it would only be an
- * effective no-op when the whole batch is "no information" (the old approach also mistook null
- * for "no information", leaving no way at all to express an explicit clear — exactly the defect
- * 006 DATA-005 pointed out).
+ * value (set to that value). On a null or a value the column is overwritten with `excluded.x`;
+ * on undefined the SET clause keeps `products.x` — `coalesce` cannot be used, since it would treat
+ * an explicit clear (null) as "no information".
  */
 async function upsertProductsOn(session: DbSession, rows: ProductRow[]): Promise<void> {
-  if (rows.length === 0) return;
-  const thresholdProvided = rows.some((r) => r.lowStockThreshold !== undefined);
-  const packSizeProvided = rows.some((r) => r.packSize !== undefined);
+  // One statement per combination of provided fields, so a row without information about a field
+  // keeps the stored value even when other rows in the same call set or clear it.
+  const groups = new Map<string, ProductRow[]>();
+  for (const r of rows) {
+    const key = `${r.lowStockThreshold !== undefined} ${r.packSize !== undefined}`;
+    const group = groups.get(key);
+    if (group) group.push(r);
+    else groups.set(key, [r]);
+  }
+  for (const group of groups.values()) await upsertProductGroupOn(session, group);
+}
+
+/** `rows` is non-empty and all of them provide the same optional fields. */
+async function upsertProductGroupOn(session: DbSession, rows: ProductRow[]): Promise<void> {
+  const thresholdProvided = rows[0]!.lowStockThreshold !== undefined;
+  const packSizeProvided = rows[0]!.packSize !== undefined;
 
   const params: unknown[] = [];
   for (const r of rows) {

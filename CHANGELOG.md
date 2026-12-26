@@ -12,9 +12,15 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 - `npm run cleanup` reads the settings file in the run folder, so it cleans the database configured there, and prints the target database before counting or deleting rows.
 - Loyverse refund lines store their discount with a flipped sign, like quantity and amount. Rows loaded earlier are not rewritten.
 - A `SCM_RECEIPTS_STORE_ID` that is not in the inventory file is reported with the cause and the fix instead of a foreign key violation.
+- The `date` column of the SCM receipts file must be written year first too. `01/09/2026` was read as 9 January, and slash or dot dates could land one day early east of UTC. **Receipt files with day- or month-first dates need the column reformatted.** Receipt rows already stored under the shifted date are not removed, so re-reading the same file can leave both rows in `purchase_receipts` (alerts and reconciliation use the current file only; a direct query of the table would count both).
+- In HQ consolidated mode, a blank `low_stock_threshold` or `pack_size` in one branch file no longer erases the value from another branch.
+- Sales period dates must be written year first (`2026-09-01`). `01/09/2026` was read as 9 January; it is now rejected with an explanation. **Files that use day- or month-first dates need the column reformatted.**
+- Branch snapshots no longer all have to share the name `snapshot.csv`: onboarding saves `CSV_SNAPSHOT_FILE_NAME`, and HQ mode warns when one store appears in two files. Branches set up earlier need to run onboarding again and delete the old `snapshot.csv`.
+- Onboarding says that an empty database answer keeps an existing `DATABASE_URL`, and `none` removes it.
 - A failure to process the SCM receipts file is now sent by email even when nothing is low on stock, and `retail-mcp-scan` exits with code 1.
 - Onboarding asks for the business timezone and saves `BUSINESS_TIMEZONE`; the README's `claude mcp add` command passes it to the MCP server.
 - XLSX inventory files whose `store`, `product` or `sku` cells are numbers (for example a typed barcode) are now read. Before, the whole file was rejected with "… is a required column", so no alert was produced. Leading zeros shown by a zero-padded number format are kept.
+- `explore_sql` no longer rejects a semicolon inside a string or quoted name (for example `where name <> '; x'`) as a second statement.
 
 ### Security
 

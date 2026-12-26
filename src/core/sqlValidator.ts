@@ -177,7 +177,7 @@ function skipQuoted(sql: string, from: number, backslashEscapes: boolean): numbe
  * are not comments, so this follows the Postgres lexing rules (assuming the default
  * `standard_conforming_strings=on`). Quoted contents are kept, so they are still checked.
  */
-function stripSqlComments(sql: string): string {
+function stripSqlComments(sql: string, blankQuotedSemicolons = false): string {
   let result = "";
   let i = 0;
   while (i < sql.length) {
@@ -215,10 +215,21 @@ function stripSqlComments(sql: string): string {
         end = close + tag[0].length;
       }
     }
-    result += sql.slice(i, end);
+    const token = sql.slice(i, end);
+    // Only quoted tokens are longer than one character and can contain ";".
+    result += blankQuotedSemicolons && end - i > 1 ? token.replaceAll(";", "_") : token;
     i = end;
   }
   return result;
+}
+
+/**
+ * True when a ";" outside quotes and comments is followed by more SQL. The executor's bound
+ * parameter is the backstop: Postgres refuses multiple statements in a prepared statement.
+ */
+function hasSecondStatement(sql: string): boolean {
+  const code = stripSqlComments(sql, true).trim();
+  return code.replace(/;\s*$/, "").includes(";");
 }
 
 /**
@@ -234,7 +245,7 @@ export function validateReadOnlySql(sql: string): string {
   const analyzed = stripSqlComments(trimmed).trim();
   const withoutTrailingSemicolon = analyzed.replace(/;\s*$/, "");
 
-  if (withoutTrailingSemicolon.includes(";")) {
+  if (hasSecondStatement(trimmed)) {
     throw new Error(
       "Only a single SQL statement is allowed — multiple statements cannot be chained with " +
         "semicolons. Keep only one statement and run again.",

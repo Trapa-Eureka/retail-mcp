@@ -1081,6 +1081,69 @@ describe("runConsolidatedScan (HQ consolidated mode, TASKS T20)", () => {
     expect(resources).not.toContain("csv_branch:main-store.csv");
   });
 
+  describe("per-SKU values across branches (threshold, pack size)", () => {
+    const header = "store,product,sku,stock_qty,low_stock_threshold,pack_size\n";
+    const valuesOf = async (warehouse: Warehouse) => {
+      const [product] = await warehouse.queryProducts(["SKU-COLA"]);
+      return [product?.lowStockThreshold, product?.packSize];
+    };
+    const scanWith = async (warehouse: Warehouse, files: Record<string, string>) => {
+      await rm(collectDir, { recursive: true, force: true });
+      collectDir = await mkdtemp(join(tmpdir(), "retail-mcp-collect-"));
+      for (const [name, content] of Object.entries(files)) {
+        await writeFile(join(collectDir, name), content, "utf8");
+      }
+      return runConsolidatedScan({ warehouse, clock: createFixedClock(NOW_ISO) }, { collectDir });
+    };
+    const filled = `${header}Main,Cola,SKU-COLA,10,8,24\n`;
+    const blank = `${header}North,Cola,SKU-COLA,5,,\n`;
+
+    it.each([
+      ["a.csv", "b.csv"],
+      ["b.csv", "a.csv"],
+    ])("a blank cell does not erase another branch's value (%s filled, %s blank)", async (x, y) => {
+      const { warehouse } = await makeWarehouse();
+      await scanWith(warehouse, { [x]: filled, [y]: blank });
+      expect(await valuesOf(warehouse)).toEqual(["8", "24"]);
+    });
+
+    it("clears the values once every branch file leaves them blank", async () => {
+      const { warehouse } = await makeWarehouse();
+      await scanWith(warehouse, { "a.csv": filled, "b.csv": blank });
+      await scanWith(warehouse, { "a.csv": `${header}Main,Cola,SKU-COLA,10,,\n`, "b.csv": blank });
+      expect(await valuesOf(warehouse)).toEqual([null, null]);
+    });
+
+    it("keeps the stored values while any branch file cannot be read", async () => {
+      const { warehouse } = await makeWarehouse();
+      await scanWith(warehouse, { "a.csv": filled });
+      const result = await scanWith(warehouse, {
+        "a.csv": `${header},Cola,SKU-COLA,10,8,24\n`,
+        "b.csv": `${blank}North,Chips,SKU-CHIPS,2,3,\n`,
+      });
+      expect(result.ok).toBe(false);
+      expect(await valuesOf(warehouse)).toEqual(["8", "24"]);
+      const [chips] = await warehouse.queryProducts(["SKU-CHIPS"]);
+      expect(chips?.lowStockThreshold).toBe("3");
+    });
+  });
+
+  it("reports a store that two files cover, and nothing for separate stores", async () => {
+    const { warehouse } = await makeWarehouse();
+    const header = "store,product,sku,stock_qty\n";
+    await writeFile(join(collectDir, "snapshot.csv"), `${header}North,Cola,SKU-COLA,3\n`, "utf8");
+    await writeFile(join(collectDir, "south.csv"), `${header}South,Cola,SKU-COLA,4\n`, "utf8");
+    const scan = () =>
+      runConsolidatedScan({ warehouse, clock: createFixedClock(NOW_ISO) }, { collectDir });
+
+    expect((await scan()).duplicateStores).toEqual([]);
+
+    await writeFile(join(collectDir, "north-new.csv"), `${header}North,Cola,SKU-COLA,9\n`, "utf8");
+    expect((await scan()).duplicateStores).toEqual([
+      { storeId: "North", files: ["north-new.csv", "snapshot.csv"] },
+    ]);
+  });
+
   it("throws a clear error when the collect folder is empty", async () => {
     const { warehouse } = await makeWarehouse();
     await expect(

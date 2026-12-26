@@ -38,9 +38,11 @@ import {
   type CsvMetricsOptions,
   type StockReconciliationRow,
 } from "../core/metrics.js";
+import { keepOtherBranchValues } from "../core/consolidatedProducts.js";
 import { CSV_STORE_RESOURCE_PREFIX } from "../core/freshness.js";
 import { mapScmRowsToPurchaseReceipts } from "../core/scmSchema.js";
 import { exportSnapshotCsv } from "../core/snapshotExport.js";
+import { assertSnapshotFileName, DEFAULT_SNAPSHOT_FILE_NAME } from "../core/snapshotFileName.js";
 import type {
   AgentSendStatus,
   Clock,
@@ -72,7 +74,6 @@ import {
 
 /** Default threshold used when ProductRow.lowStockThreshold has no override (SPEC §12). */
 export const DEFAULT_LOW_STOCK_THRESHOLD = 5;
-const DEFAULT_SNAPSHOT_FILE_NAME = "snapshot.csv";
 
 // ── Finding inventory files in the folder (branch mode: latest one / HQ mode: all) ──────────
 
@@ -664,6 +665,9 @@ export async function runFolderScan(
     );
   }
 
+  const snapshotFileName = opts.snapshotFileName ?? DEFAULT_SNAPSHOT_FILE_NAME;
+  assertSnapshotFileName(snapshotFileName);
+
   const runId = opts.runId ?? randomUUID();
   const sendMode = opts.sendMode ?? "dry_run";
   const confirm = opts.confirm ?? false;
@@ -750,7 +754,6 @@ export async function runFolderScan(
     }
   }
 
-  const snapshotFileName = opts.snapshotFileName ?? DEFAULT_SNAPSHOT_FILE_NAME;
   const snapshotPath = path.join(opts.snapshotDir, snapshotFileName);
   await mkdir(opts.snapshotDir, { recursive: true });
   // atomic write (TASKS T31, DATA-004) — snapshotDir may be a shared folder that is also HQ's
@@ -977,6 +980,11 @@ export interface ConsolidatedScanResult {
   scannedAt: Date;
   files: ConsolidatedFileResult[];
   ok: boolean;
+  /**
+   * Stores loaded from more than one file (two branches sharing a name, or a leftover snapshot
+   * after a rename) — each file overwrites the other's stock for that store.
+   */
+  duplicateStores: { storeId: string; files: string[] }[];
 }
 
 export interface ConsolidatedScanDeps {
@@ -1008,16 +1016,41 @@ export async function runConsolidatedScan(
 
   const now = deps.clock.now();
   const results: ConsolidatedFileResult[] = [];
+  const filesByStore = new Map<string, string[]>();
 
+  const fail = (file: string, err: unknown): void => {
+    results.push({
+      file,
+      status: "failed",
+      itemCount: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  };
+
+  // Every file is parsed before any is loaded: whether a blank threshold/pack size clears the
+  // stored value depends on the other files (see keepOtherBranchValues).
+  const readable: { fileName: string; parsed: ParsedCsvExcelFile; modifiedAt: Date }[] = [];
   for (const { fullPath } of files) {
     const fileName = path.basename(fullPath);
-    const resource = `csv_branch:${fileName}`;
     try {
       const parsed = await parseInventoryFile(fullPath, now);
       const modifiedAt = (await stat(fullPath)).mtime;
+      readable.push({ fileName, parsed, modifiedAt });
+    } catch (err) {
+      fail(fileName, err);
+    }
+  }
+  const productsByFile = keepOtherBranchValues(
+    readable.map((r) => r.parsed.products),
+    readable.length === files.length,
+  );
+
+  for (const [index, { fileName, parsed, modifiedAt }] of readable.entries()) {
+    const resource = `csv_branch:${fileName}`;
+    try {
       await deps.warehouse.transaction(async (tx) => {
         await tx.upsertStores(parsed.stores);
-        await tx.upsertProducts(parsed.products);
+        await tx.upsertProducts(productsByFile[index]!);
         await tx.upsertInventory(parsed.inventory);
         await tx.upsertSalesPeriodAgg(parsed.salesPeriodAgg);
         // tombstone (TASKS T31, DATA-002) — this single branch snapshot file is the authoritative
@@ -1031,19 +1064,25 @@ export async function runConsolidatedScan(
         await recordStoreScans(tx, parsed.stores, modifiedAt, now);
       });
       results.push({ file: fileName, status: "success", itemCount: parsed.inventory.length });
+      for (const { id } of parsed.stores) {
+        filesByStore.set(id, [...(filesByStore.get(id) ?? []), fileName]);
+      }
     } catch (err) {
       // Record only this file as failed and continue — this file's own transaction rolled back so
       // there is no partial load, and the other branch files' loads/watermarks are unaffected.
-      results.push({
-        file: fileName,
-        status: "failed",
-        itemCount: 0,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      fail(fileName, err);
     }
   }
 
-  return { scannedAt: now, files: results, ok: results.every((r) => r.status === "success") };
+  const duplicateStores = [...filesByStore]
+    .filter(([, names]) => names.length > 1)
+    .map(([storeId, names]) => ({ storeId, files: [...names].sort() }));
+  return {
+    scannedAt: now,
+    files: results,
+    ok: results.every((r) => r.status === "success"),
+    duplicateStores,
+  };
 }
 
 // ── CLI entry point (assembly only) ───────────────────────────────────────
@@ -1119,6 +1158,9 @@ async function runBranchMain(clock: Clock, handle: { warehouse: Warehouse }): Pr
     {
       watchDir,
       snapshotDir,
+      ...(process.env["CSV_SNAPSHOT_FILE_NAME"]
+        ? { snapshotFileName: process.env["CSV_SNAPSHOT_FILE_NAME"] }
+        : {}),
       sendMode,
       confirm,
       ...(runId !== undefined ? { runId } : {}),
@@ -1173,6 +1215,12 @@ async function runConsolidatedMain(clock: Clock, handle: { warehouse: Warehouse 
   );
   for (const f of failed) {
     console.error(`  failed: ${f.file} — ${f.error}`);
+  }
+  for (const d of result.duplicateStores) {
+    console.warn(
+      `  warning: store "${d.storeId}" is in more than one file (${d.files.join(", ")}) — they ` +
+        "overwrite each other. Delete the outdated file, or give each branch its own store name.",
+    );
   }
   // OPS-005 — HQ consolidated mode processes files independently, so it has no single runId
   // concept by nature (see the docs above) — a new correlation id for this batch run is created

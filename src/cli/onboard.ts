@@ -14,11 +14,13 @@
  * (with a script that pre-decides the answers) without a real terminal.
  */
 import { readFile, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import path from "node:path";
 import { writeFileAtomic } from "../adapters/atomicFile.js";
 import { isMainModule } from "../adapters/mainModule.js";
 import { exportSnapshotCsv } from "../core/snapshotExport.js";
+import { branchSnapshotFileName } from "../core/snapshotFileName.js";
 
 export type AskFn = (question: string) => Promise<string>;
 
@@ -71,15 +73,42 @@ function isValidTimezone(zone: string): boolean {
   }
 }
 
-/** The BUSINESS_TIMEZONE already in `.env`, without quotes or a trailing comment. */
-export function existingTimezone(envContent: string): string | undefined {
-  const matches = [...envContent.matchAll(/^BUSINESS_TIMEZONE=(.*)$/gm)];
+/** The last value of `key` in `.env`, without quotes or a trailing comment. */
+function existingValue(envContent: string, key: string): string | undefined {
+  const matches = [...envContent.matchAll(new RegExp(`^${key}=(.*)$`, "gm"))];
   const value = matches
     .at(-1)?.[1]
     ?.replace(/\s+#.*$/, "")
     .trim()
     .replace(/^(["'])(.*)\1$/, "$2");
-  return value !== undefined && value !== "" && isValidTimezone(value) ? value : undefined;
+  return value === "" ? undefined : value;
+}
+
+/** The BUSINESS_TIMEZONE already in `.env`. */
+export function existingTimezone(envContent: string): string | undefined {
+  const value = existingValue(envContent, "BUSINESS_TIMEZONE");
+  return value !== undefined && isValidTimezone(value) ? value : undefined;
+}
+
+/** What an earlier run left in `.env` that changes what onboarding asks or writes. */
+export interface ExistingSettings {
+  timezone?: string;
+  hasDatabaseUrl?: boolean;
+  snapshotFileName?: string;
+  /** A branch was set up before snapshot file names existed, so it has been writing snapshot.csv. */
+  usesDefaultSnapshotName?: boolean;
+}
+
+export function existingSettings(envContent: string): ExistingSettings {
+  const timezone = existingTimezone(envContent);
+  const snapshotFileName = existingValue(envContent, "CSV_SNAPSHOT_FILE_NAME");
+  return {
+    ...(timezone !== undefined ? { timezone } : {}),
+    hasDatabaseUrl: existingValue(envContent, "DATABASE_URL") !== undefined,
+    ...(snapshotFileName !== undefined ? { snapshotFileName } : {}),
+    usesDefaultSnapshotName:
+      snapshotFileName === undefined && existingValue(envContent, "CSV_SNAPSHOT_DIR") !== undefined,
+  };
 }
 
 /**
@@ -127,9 +156,12 @@ export interface BranchOnboardAnswers {
   storeName: string;
   watchDir: string;
   snapshotDir: string;
+  /** Saved as CSV_SNAPSHOT_FILE_NAME, so that each branch writes its own file. */
+  snapshotFileName: string;
   defaultLowStockThreshold: number;
   recipient: string;
-  databaseUrl?: string;
+  /** undefined keeps what `.env` has; null removes it. */
+  databaseUrl?: string | null;
   /**
    * Email sending settings (optional, added in the T37 pre-publish check) — both are needed
    * for live sending. If left empty during onboarding, `retail-mcp-scan` only previews
@@ -144,7 +176,7 @@ export interface BranchOnboardAnswers {
 export interface ConsolidatedOnboardAnswers {
   mode: "consolidated";
   collectDir: string;
-  databaseUrl?: string;
+  databaseUrl?: string | null;
   businessTimezone: string;
 }
 
@@ -152,7 +184,8 @@ export type OnboardAnswers = BranchOnboardAnswers | ConsolidatedOnboardAnswers;
 
 export async function collectOnboardAnswers(
   ask: AskFn,
-  currentTimezone?: string,
+  existing: ExistingSettings = {},
+  newSuffix: () => string = () => randomBytes(3).toString("hex"),
 ): Promise<OnboardAnswers> {
   const mode = await askChoice(
     ask,
@@ -160,17 +193,25 @@ export async function collectOnboardAnswers(
     ["branch", "consolidated"] as const,
   );
 
-  const databaseUrlRaw = await ask(
-    "Postgres connection string to use as the warehouse (Neon/Supabase etc.)? Leave empty to use the local embedded PGlite",
-  );
-  const databaseUrl = databaseUrlRaw.trim() === "" ? undefined : databaseUrlRaw.trim();
+  // The stored connection string is a secret, so the question only says that there is one.
+  const databaseUrlRaw = (
+    await ask(
+      "Postgres connection string to use as the warehouse (Neon/Supabase etc.)? " +
+        (existing.hasDatabaseUrl
+          ? "A DATABASE_URL is already set in .env — leave empty to KEEP using it, or type none to remove it and use the local embedded PGlite"
+          : "Leave empty to use the local embedded PGlite"),
+    )
+  ).trim();
+  // undefined keeps the line in .env, null removes it.
+  let databaseUrl: string | null | undefined = databaseUrlRaw === "" ? undefined : databaseUrlRaw;
+  if (databaseUrlRaw.toLowerCase() === "none") databaseUrl = null;
 
   if (mode === "consolidated") {
     const collectDir = await askRequired(
       ask,
       "Path of the collection folder where branch snapshots arrive?",
     );
-    const businessTimezone = await askTimezone(ask, currentTimezone);
+    const businessTimezone = await askTimezone(ask, existing.timezone);
     return {
       mode,
       collectDir,
@@ -239,7 +280,7 @@ export async function collectOnboardAnswers(
     }
   }
 
-  const businessTimezone = await askTimezone(ask, currentTimezone);
+  const businessTimezone = await askTimezone(ask, existing.timezone);
 
   return {
     mode,
@@ -247,6 +288,7 @@ export async function collectOnboardAnswers(
     storeName,
     watchDir,
     snapshotDir,
+    snapshotFileName: existing.snapshotFileName ?? branchSnapshotFileName(storeName, newSuffix()),
     defaultLowStockThreshold,
     recipient,
     ...(databaseUrl !== undefined ? { databaseUrl } : {}),
@@ -257,12 +299,18 @@ export async function collectOnboardAnswers(
 
 // ── .env merge (preserves existing content, only updates/adds managed keys) ─
 
-/** If a line for a key in `updates` already exists, replace its value; otherwise append it at the end of the file. */
+/**
+ * If a line for a key in `updates` already exists, replace its value; otherwise append it at the
+ * end of the file. `undefined` leaves the key alone and `null` removes its lines.
+ */
 export function mergeEnvFile(
   existing: string,
-  updates: Record<string, string | undefined>,
+  updates: Record<string, string | null | undefined>,
 ): string {
-  const existingLines = existing.split("\n");
+  const existingLines = existing.split("\n").filter((line) => {
+    const key = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(line)?.[1];
+    return key === undefined || updates[key] !== null;
+  });
   const keysHandled = new Set<string>();
 
   const updatedLines = existingLines.map((line) => {
@@ -272,11 +320,12 @@ export function mergeEnvFile(
     if (!(key in updates)) return line;
     keysHandled.add(key);
     const value = updates[key];
-    return value === undefined ? line : `${key}=${value}`;
+    return value === undefined || value === null ? line : `${key}=${value}`;
   });
 
   const toAppend = Object.entries(updates).filter(
-    (entry): entry is [string, string] => entry[1] !== undefined && !keysHandled.has(entry[0]),
+    (entry): entry is [string, string] =>
+      typeof entry[1] === "string" && !keysHandled.has(entry[0]),
   );
   if (toAppend.length === 0) return updatedLines.join("\n");
 
@@ -293,9 +342,9 @@ export function mergeEnvFile(
   );
 }
 
-/** Converts answers into the key=value map managed in .env (undefined when there is no value — mergeEnvFile leaves those alone). */
-export function envUpdatesFor(answers: OnboardAnswers): Record<string, string | undefined> {
-  const shared: Record<string, string | undefined> = {
+/** Converts answers into the key=value map managed in .env (see mergeEnvFile for undefined/null). */
+export function envUpdatesFor(answers: OnboardAnswers): Record<string, string | null | undefined> {
+  const shared: Record<string, string | null | undefined> = {
     CSV_MODE: answers.mode,
     DATABASE_URL: answers.databaseUrl,
     BUSINESS_TIMEZONE: answers.businessTimezone,
@@ -307,6 +356,7 @@ export function envUpdatesFor(answers: OnboardAnswers): Record<string, string | 
     ...shared,
     CSV_WATCH_DIR: answers.watchDir,
     CSV_SNAPSHOT_DIR: answers.snapshotDir,
+    CSV_SNAPSHOT_FILE_NAME: answers.snapshotFileName,
     CSV_DEFAULT_LOW_STOCK_THRESHOLD: String(answers.defaultLowStockThreshold),
     REPORT_RECIPIENT: answers.recipient,
     // Empty → undefined → mergeEnvFile leaves any existing line untouched (preserves values already filled in).
@@ -402,7 +452,8 @@ async function main(): Promise<void> {
   try {
     const ask = createReadlineAsk(rl);
     const existingEnv = await readExistingEnv();
-    const answers = await collectOnboardAnswers(ask, existingTimezone(existingEnv));
+    const existing = existingSettings(existingEnv);
+    const answers = await collectOnboardAnswers(ask, existing);
     const merged = mergeEnvFile(existingEnv, envUpdatesFor(answers));
     await writeEnvFile(ENV_PATH, merged);
     console.log(`Settings saved to ${ENV_PATH} (permissions 0600).`);
@@ -416,6 +467,16 @@ async function main(): Promise<void> {
         `Created an example template file: ${templatePath}\n` +
           "Open this file and fill it with your real inventory data, or replace it with a file in the same format.",
       );
+    }
+
+    if (answers.mode === "branch") {
+      console.log(`This branch writes its snapshot as ${answers.snapshotFileName}.`);
+      if (existing.usesDefaultSnapshotName) {
+        console.log(
+          "Earlier scans wrote snapshot.csv. Delete that old file from the snapshot and collection " +
+            "folders, and update any script that copies it.",
+        );
+      }
     }
 
     // Both installed users (npm bin) and repository developers (npm run) read this, so both commands are listed.
