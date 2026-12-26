@@ -1054,6 +1054,33 @@ describe("runConsolidatedScan (HQ consolidated mode, TASKS T20)", () => {
     expect(resources).not.toContain("csv_branch:main-store.csv");
   });
 
+  it.each([
+    ["a-new.csv", "b-old.csv"],
+    ["b-new.csv", "a-old.csv"],
+  ])(
+    "when two files cover the same store the newer one wins (%s over %s)",
+    async (newName, oldName) => {
+      const { warehouse } = await makeWarehouse();
+      const header = "store,product,sku,stock_qty\n";
+      await writeFile(join(collectDir, newName), `${header}Main Store,Cola,SKU-COLA,3\n`, "utf8");
+      await writeFile(
+        join(collectDir, oldName),
+        `${header}Main Store,Cola,SKU-COLA,99\nMain Store,Gone,SKU-GONE,5\n`,
+        "utf8",
+      );
+      const { utimes } = await import("node:fs/promises");
+      const older = new Date("2026-09-01T00:00:00Z");
+      const newer = new Date("2026-09-02T00:00:00Z");
+      await utimes(join(collectDir, oldName), older, older);
+      await utimes(join(collectDir, newName), newer, newer);
+
+      await runConsolidatedScan({ warehouse, clock: createFixedClock(NOW_ISO) }, { collectDir });
+
+      const stock = await warehouse.queryStock({});
+      expect(stock.map((s) => [s.variantId, s.inStockRaw])).toEqual([["SKU-COLA", "3"]]);
+    },
+  );
+
   it("throws a clear error when the collect folder is empty", async () => {
     const { warehouse } = await makeWarehouse();
     await expect(

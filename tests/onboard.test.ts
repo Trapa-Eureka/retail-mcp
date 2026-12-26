@@ -9,6 +9,7 @@ import {
   existingTimezone,
   mergeEnvFile,
   writeEnvFile,
+  writeExampleTemplate,
   type AskFn,
   type OnboardAnswers,
 } from "../src/cli/onboard.js";
@@ -378,4 +379,39 @@ describe("T18 (runFolderScan) starts as is from the onboarding result", () => {
 
     expect(result.itemCount).toBe(1);
   });
+});
+
+describe("writeExampleTemplate", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "retail-mcp-template-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("creates the example file in an empty watch folder", async () => {
+    await writeFile(join(dir, "notes.txt"), "x", "utf8");
+    const created = await writeExampleTemplate(dir, "Downtown");
+    expect(created).toBe(join(dir, "template-example.csv"));
+    expect(await readFile(created!, "utf8")).toContain("Downtown");
+  });
+
+  it("never overwrites the example file the user filled in", async () => {
+    const file = join(dir, "template-example.csv");
+    await writeFile(file, "real data", "utf8");
+    expect(await writeExampleTemplate(dir, "Downtown")).toBeNull();
+    expect(await readFile(file, "utf8")).toBe("real data");
+  });
+
+  // The scan reads the newest file, so an added example would replace the real inventory.
+  it.each(["inventory.csv", "Stock.XLSX"])(
+    "adds nothing when the folder already holds %s",
+    async (name) => {
+      await writeFile(join(dir, name), "real data", "utf8");
+      expect(await writeExampleTemplate(dir, "Downtown")).toBeNull();
+      await expect(stat(join(dir, "template-example.csv"))).rejects.toThrow();
+    },
+  );
 });

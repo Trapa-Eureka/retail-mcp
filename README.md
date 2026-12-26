@@ -56,7 +56,7 @@ The questions come in this order.
 8. **Resend API key (optional)** — you can skip this with Enter for now (preview only). You fill it in at step 5. If you enter a key, the sender address is asked next.
 9. **Business timezone** — the store's timezone, e.g. `Asia/Manila`. Press Enter to take the value shown as the default. It is saved as `BUSINESS_TIMEZONE`.
 
-When finished, `.env` (settings, readable only by you) is created in the current folder and `template-example.csv` (an example inventory file) in the watch folder.
+When finished, `.env` (settings, readable only by you) is created in the current folder. If the watch folder has no `.csv`/`.xlsx` file yet, `template-example.csv` (an example inventory file) is created in it; existing files are never overwritten.
 
 ### 3. Fill In the Inventory File
 
@@ -112,7 +112,7 @@ Register one line in cron on macOS/Linux (`crontab -e` opens an editor). An exam
 - `cd ~/retail-mcp` matters — it must run in the folder set up in step 2 to use the same settings and data.
 - If the file has not changed, the same alert is not sent again within 22 hours. A daily run therefore sends **one alert per day** even when the file stays the same, so that you can tell when it has "silently stopped". (If one day's run is delayed by more than 2 hours, for example because the computer was asleep, the next on-time run may skip that day.)
 - Running it more often (e.g. hourly) does not send the same alert on every run: an unchanged file is sent about once every 22 hours.
-- When a run finishes it returns exit code `0`; if it stops due to an unhandled error, or the receipts (SCM) file could not be processed, `1`. A receipts failure is also reported by email, even when nothing is low on stock. The log file (`scan.log`) contains, alongside the human-readable lines, one JSON line (`{"event":"folder_scan_completed", ...}`) that other tools can read.
+- When a run finishes it returns exit code `0`; if it stops due to an unhandled error, the receipts (SCM) file could not be processed, or (HQ mode) a branch file failed to load, `1`. A receipts failure is also reported by email, even when nothing is low on stock. The log file (`scan.log`) contains, alongside the human-readable lines, one JSON line (`{"event":"folder_scan_completed", ...}`) that other tools can read.
 
 ### Where Data and Settings Live
 
@@ -131,7 +131,7 @@ Register one line in cron on macOS/Linux (`crontab -e` opens an editor). An exam
 
 ### (Optional) Consolidating Multiple Branches — HQ Mode
 
-Once each branch runs the procedure above, a standard-format inventory snapshot appears in its snapshot folder. Collect those files into one folder (any method you already use — shared-drive sync, saving email attachments, etc.) and HQ can query them in consolidated form.
+Once each branch runs the procedure above, a standard-format inventory snapshot appears in its snapshot folder. Collect those files into one folder (any method you already use — shared-drive sync, saving email attachments, etc.) and HQ can query them in consolidated form. Every branch writes the same name, `snapshot.csv`, so give each one its own name in the collection folder (for example `downtown.csv`). When two files cover the same store, the one modified later wins.
 
 ```bash
 mkdir -p ~/retail-mcp-hq && cd ~/retail-mcp-hq

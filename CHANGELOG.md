@@ -8,6 +8,11 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 
 ### Fixed
 
+- Running onboarding again no longer overwrites `template-example.csv`, and no example file is added to a watch folder that already holds an inventory file (the newer example would have been scanned in place of the real data).
+- XLSX formula cells that compute 0 are read as 0 instead of rejecting the whole file. CSV rows made only of commas are skipped.
+- XLSX date cells without a date format are read as Excel serial numbers instead of as 1970. Bare numbers and years outside 2000–2100 are rejected as sales period dates.
+- HQ mode applies branch files oldest first, so an older copy no longer overwrites newer stock, and exits with code 1 when a branch file fails.
+- The release workflow refuses to publish a tag that does not point at a commit on main.
 - On a CSV/Excel-only database, queries and the reorder report use the file scan time as `data_last_synced_at` instead of warning that receipts/inventory were never synced. A stale warning names the store whose scans stopped or whose file has not changed for longer than `STALE_THRESHOLD_HOURS`. Run one scan after upgrading to record it. The snapshot CSV now carries its source file's modification time.
 - A failure to process the SCM receipts file is now sent by email even when nothing is low on stock, and `retail-mcp-scan` exits with code 1.
 - Onboarding asks for the business timezone and saves `BUSINESS_TIMEZONE`; the README's `claude mcp add` command passes it to the MCP server.

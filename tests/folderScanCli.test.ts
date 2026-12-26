@@ -76,6 +76,18 @@ describe("retail-mcp-scan CLI without a Resend key", () => {
     });
   }, 60_000);
 
+  it("an HQ scan with a branch file that fails ends with exit code 1", async () => {
+    await writeFile(join(dir, "watch", "broken.csv"), "wrong,columns\n1,2\n", "utf8");
+
+    await expect(
+      scan({ CSV_MODE: "consolidated", CSV_COLLECT_DIR: join(dir, "watch") }),
+    ).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("failed: broken.csv") as string,
+      stdout: expect.stringContaining("1 succeeded, 1 failed") as string,
+    });
+  }, 60_000);
+
   it("a real send (live + --confirm) still fails before scanning without the key", async () => {
     await expect(scan({ SEND_MODE: "live" }, "--confirm")).rejects.toMatchObject({
       code: 1,

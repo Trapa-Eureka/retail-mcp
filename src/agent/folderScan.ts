@@ -983,7 +983,8 @@ export async function runConsolidatedScan(
   deps: ConsolidatedScanDeps,
   opts: ConsolidatedScanOptions,
 ): Promise<ConsolidatedScanResult> {
-  const files = await listInventoryFiles(opts.collectDir);
+  // Oldest first: when two files cover the same store, the newer one is applied last and wins.
+  const files = sortByMtimeThenPathDesc(await listInventoryFiles(opts.collectDir)).reverse();
   if (files.length === 0) {
     throw new Error(
       `${opts.collectDir} has no branch snapshot file (.csv/.xlsx) — move the snapshots exported by ` +
@@ -1159,6 +1160,8 @@ async function runConsolidatedMain(clock: Clock, handle: { warehouse: Warehouse 
   for (const f of failed) {
     console.error(`  failed: ${f.file} — ${f.error}`);
   }
+  // HQ mode sends no email, so the exit code is how cron learns that a branch is missing.
+  if (failed.length > 0) process.exitCode = 1;
   // OPS-005 — HQ consolidated mode processes files independently, so it has no single runId
   // concept by nature (see the docs above) — a new correlation id for this batch run is created
   // for logging only.

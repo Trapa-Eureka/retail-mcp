@@ -13,7 +13,7 @@
  * are split out as pure functions — injecting `ask()` lets them be tested non-interactively
  * (with a script that pre-decides the answers) without a real terminal.
  */
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import path from "node:path";
 import { writeFileAtomic } from "../adapters/atomicFile.js";
@@ -343,6 +343,27 @@ export function buildExampleTemplateCsv(
   });
 }
 
+/**
+ * Puts the example template into the watch folder only when there is no inventory file yet. The
+ * scan reads the newest file, so adding (or overwriting) one next to real data would replace the
+ * inventory with the example. Returns the created path, or null when nothing was written.
+ */
+export async function writeExampleTemplate(
+  watchDir: string,
+  storeName: string,
+  now: Date = new Date(),
+): Promise<string | null> {
+  await mkdir(watchDir, { recursive: true });
+  const entries = await readdir(watchDir, { withFileTypes: true });
+  if (entries.some((e) => e.isFile() && /\.(csv|xlsx)$/i.test(e.name))) return null;
+  const templatePath = path.join(watchDir, EXAMPLE_TEMPLATE_FILE_NAME);
+  await writeFile(templatePath, buildExampleTemplateCsv(now, storeName), {
+    encoding: "utf8",
+    flag: "wx",
+  });
+  return templatePath;
+}
+
 // ── CLI entry point ─────────────────────────────────────────────────────────
 
 const ENV_PATH = ".env";
@@ -408,13 +429,12 @@ async function main(): Promise<void> {
     console.log(`Settings saved to ${ENV_PATH} (permissions 0600).`);
 
     if (answers.mode === "branch") {
-      const { mkdir } = await import("node:fs/promises");
-      await mkdir(answers.watchDir, { recursive: true });
-      const templatePath = path.join(answers.watchDir, EXAMPLE_TEMPLATE_FILE_NAME);
-      await writeFile(templatePath, buildExampleTemplateCsv(new Date(), answers.storeName), "utf8");
+      const templatePath = await writeExampleTemplate(answers.watchDir, answers.storeName);
       console.log(
-        `Created an example template file: ${templatePath}\n` +
-          "Open this file and fill it with your real inventory data, or replace it with a file in the same format.",
+        templatePath === null
+          ? `${answers.watchDir} already holds an inventory file, so no example template was added.`
+          : `Created an example template file: ${templatePath}\n` +
+              "Open this file and fill it with your real inventory data, or replace it with a file in the same format.",
       );
     }
 
