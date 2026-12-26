@@ -17,6 +17,7 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 - A failure to process the SCM receipts file is now sent by email even when nothing is low on stock, and `retail-mcp-scan` exits with code 1.
 - Onboarding asks for the business timezone and saves `BUSINESS_TIMEZONE`; the README's `claude mcp add` command passes it to the MCP server.
 - XLSX inventory files whose `store`, `product` or `sku` cells are numbers (for example a typed barcode) are now read. Before, the whole file was rejected with "… is a required column", so no alert was produced. Leading zeros shown by a zero-padded number format are kept.
+- `explore_sql` no longer rejects a semicolon inside a string or quoted name (for example `where name <> '; x'`) as a second statement.
 
 ### Security
 

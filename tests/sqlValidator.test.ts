@@ -150,6 +150,32 @@ describe("validateReadOnlySql (explore_sql first line of defense, TASKS T27)", (
     expect(() => validateReadOnlySql("select '/*'; select '*/'")).toThrow(/single SQL statement/);
   });
 
+  it.each([
+    "select id from stores where name <> '; x'",
+    "select id from stores where name <> '; -- not a comment'",
+    "select ';' as a;",
+    "select 'it''s; fine' as a",
+    'select 1 as "a;b"',
+    "select $$a; b$$ as a",
+    "select $tag$a; b$tag$ as a",
+    "select E'\\'; x' as a",
+    "select E'a'\n'\\'; x' as a",
+  ])("accepts a semicolon inside quotes: %j", (sql) => {
+    expect(validateReadOnlySql(sql)).toBe(sql.replace(/;$/, ""));
+  });
+
+  it.each([
+    "select ';'; select 2",
+    'select 1 as "a;b"; select 2',
+    "select $$;$$; select 2",
+    "select E'\\';'; select 2",
+    "select 'a\\'; select 2",
+    "select 1 as a$$; select 2 as b$$",
+    "select 1;;",
+  ])("still rejects a second statement next to quoted text: %j", (sql) => {
+    expect(() => validateReadOnlySql(sql)).toThrow(/single SQL statement/);
+  });
+
   it("rejects unicode-escaped identifiers, which can spell any function name", () => {
     expect(() => validateReadOnlySql('select U&"pg\\005Fadvisory_lock"(1)')).toThrow(/U&/);
   });
