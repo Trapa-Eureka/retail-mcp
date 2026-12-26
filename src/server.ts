@@ -32,6 +32,7 @@ import {
   createWarehouseFromEnv,
   ensureNetworkMigrationsApplied,
 } from "./adapters/warehouseFactory.js";
+import { DEFAULT_LOW_STOCK_THRESHOLD } from "./core/metrics.js";
 import { DEFAULT_STALE_THRESHOLD_HOURS } from "./core/freshness.js";
 import {
   DEFAULT_LEAD_TIME_DAYS,
@@ -58,6 +59,7 @@ const SYNC_NOW_LOCK_KEY = 727_100_205;
 export interface ServerConfig {
   businessTimezone: string;
   staleThresholdHours: number;
+  defaultLowStockThreshold?: number;
   syncToolEnabled: boolean;
   /** Disabled by default in production (guardrail 4 exception, TASKS T27) — whether to register the arbitrary SELECT query tool. */
   exploreSqlEnabled: boolean;
@@ -98,6 +100,11 @@ export function resolveServerConfig(env: NodeJS.ProcessEnv = process.env): Serve
     env["STALE_THRESHOLD_HOURS"],
     DEFAULT_STALE_THRESHOLD_HOURS,
   );
+  const defaultLowStockThreshold = parsePositiveNumber(
+    "CSV_DEFAULT_LOW_STOCK_THRESHOLD",
+    env["CSV_DEFAULT_LOW_STOCK_THRESHOLD"],
+    DEFAULT_LOW_STOCK_THRESHOLD,
+  );
   const syncToolEnabled = env["SYNC_TOOL_ENABLED"] === "true";
   if (syncToolEnabled && !env["DATABASE_URL"]) {
     throw new Error(
@@ -125,7 +132,13 @@ export function resolveServerConfig(env: NodeJS.ProcessEnv = process.env): Serve
         "enable it on PGlite, also set EXPLORE_SQL_ALLOW_PGLITE=true to acknowledge the risk.",
     );
   }
-  return { businessTimezone, staleThresholdHours, syncToolEnabled, exploreSqlEnabled };
+  return {
+    businessTimezone,
+    staleThresholdHours,
+    defaultLowStockThreshold,
+    syncToolEnabled,
+    exploreSqlEnabled,
+  };
 }
 
 // ── Tool result wrapping ─────────────────────────────────────────────────
@@ -175,6 +188,9 @@ export function registerTools(server: McpServer, deps: RegisterToolsDeps): strin
     clock: deps.clock,
     businessTimezone: deps.config.businessTimezone,
     staleThresholdHours: deps.config.staleThresholdHours,
+    ...(deps.config.defaultLowStockThreshold !== undefined
+      ? { defaultLowStockThreshold: deps.config.defaultLowStockThreshold }
+      : {}),
   };
 
   server.registerTool(

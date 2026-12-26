@@ -416,6 +416,9 @@ export function applyPackRounding(
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
+/** Default threshold used when ProductRow.lowStockThreshold has no override (SPEC §12). */
+export const DEFAULT_LOW_STOCK_THRESHOLD = 5;
+
 export interface CsvMetricsOptions extends ReorderOptions {
   /** Global default used when an item has no per-item low-stock threshold override (ProductRow.lowStockThreshold). */
   defaultLowStockThreshold: number;

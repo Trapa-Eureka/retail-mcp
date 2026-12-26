@@ -78,8 +78,8 @@ import {
   ensureNetworkMigrationsApplied,
 } from "../adapters/warehouseFactory.js";
 
-/** Default threshold used when ProductRow.lowStockThreshold has no override (SPEC §12). */
-export const DEFAULT_LOW_STOCK_THRESHOLD = 5;
+import { DEFAULT_LOW_STOCK_THRESHOLD } from "../core/metrics.js";
+export { DEFAULT_LOW_STOCK_THRESHOLD };
 
 // ── Finding inventory files in the folder (branch mode: latest one / HQ mode: all) ──────────
 
