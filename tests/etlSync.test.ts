@@ -120,6 +120,31 @@ describe("etl/sync — TESTING.md §4 ETL 4 items", () => {
 });
 
 describe("etl/sync — additional policies", () => {
+  it("the discount of refund lines is sign-flipped like qty and gross", async () => {
+    const { db, warehouse, loyverseClient, clock } = await setup();
+    const refund = (await allReceipts(loyverseClient)).find(
+      (r) => r.receipt_type === "REFUND" && r.cancelled_at === null,
+    );
+    const line = refund?.line_items[0];
+    if (!refund || !line) throw new Error("the fixture must contain a REFUND receipt with lines");
+    const discounted: LoyverseClient = {
+      ...loyverseClient,
+      listReceipts: () =>
+        Promise.resolve({
+          items: [{ ...refund, line_items: [{ ...line, total_discount: 7.4 }] }],
+          cursor: null,
+        }),
+    };
+
+    await syncAll({ loyverseClient: discounted, warehouse, clock });
+
+    const { rows } = await db.query<{ discount: string }>(
+      "select discount from sales_lines where receipt_id = $1",
+      [refund.receipt_number],
+    );
+    expect(Number(rows[0]?.discount)).toBe(-7.4);
+  });
+
   it("cancelled receipts are not loaded into sales_lines (SPEC §9)", async () => {
     const { db, warehouse, loyverseClient, clock } = await setup();
     const receipts = await allReceipts(loyverseClient);

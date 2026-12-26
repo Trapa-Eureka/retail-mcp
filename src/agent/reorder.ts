@@ -20,9 +20,15 @@ import {
   DEFAULT_WINDOW_DAYS,
   applyPackRounding,
   calendarWindow,
-  computeReorderMetrics,
   type ReorderOptions,
 } from "../core/metrics.js";
+import {
+  computeMetricsWithFileSales,
+  fileSalesWarnings,
+  itemsWithoutSalesHistory,
+  noSalesHistoryWarning,
+  type FileSales,
+} from "../core/fileSales.js";
 import type {
   AgentSendStatus,
   Clock,
@@ -35,6 +41,7 @@ import type {
 } from "../core/types.js";
 import { createLazyClaudeSummarizer } from "../adapters/claudeSummarizer.js";
 import { createLoyverseClientFromEnv } from "../adapters/loyverseClient.js";
+import { runCli } from "../adapters/loadEnvFile.js";
 import { isMainModule } from "../adapters/mainModule.js";
 import { createResendEmailProvider } from "../adapters/resendProvider.js";
 import { logStructured } from "../adapters/structuredLog.js";
@@ -66,6 +73,20 @@ export interface ReportDeps {
   clock: Clock;
 }
 
+/** Sales reported by inventory files, with their products — shared with the MCP query tools. */
+export async function loadFileSales(
+  warehouse: Warehouse,
+  filter: { storeId?: string | undefined; category?: string | undefined } = {},
+): Promise<FileSales> {
+  const rows = await warehouse.listSalesPeriodRows(filter.storeId);
+  const products = await warehouse.queryProducts(rows.map((r) => r.variantId));
+  if (filter.category === undefined) return { rows, products };
+  const inCategory = new Set(
+    products.filter((p) => p.category === filter.category).map((p) => p.variantId),
+  );
+  return { rows: rows.filter((r) => inCategory.has(r.variantId)), products };
+}
+
 /** Total item count of report.stores = "suggestion count" (number of (store,variant) pairs with reorderQty>0). */
 export function countSuggestions(report: ReorderReport): number {
   return report.stores.reduce((sum, s) => sum + s.items.length, 0);
@@ -93,13 +114,15 @@ export async function buildReorderReport(
   }
   const storeNameById = new Map(stores.map((s) => [s.id, s.name]));
 
-  const [salesAgg, stock] = await Promise.all([
+  const [salesAgg, stock, file, syncState] = await Promise.all([
     deps.warehouse.querySalesAgg({
       periodStart,
       periodEnd,
       ...(opts.storeId !== undefined ? { storeId: opts.storeId } : {}),
     }),
     deps.warehouse.queryStock(opts.storeId !== undefined ? { storeId: opts.storeId } : {}),
+    loadFileSales(deps.warehouse, { storeId: opts.storeId }),
+    deps.warehouse.getSyncState(),
   ]);
 
   const metricsOpts: ReorderOptions = {
@@ -108,7 +131,7 @@ export async function buildReorderReport(
     ...(opts.safetyDays !== undefined ? { safetyDays: opts.safetyDays } : {}),
     ...(opts.targetCoverDays !== undefined ? { targetCoverDays: opts.targetCoverDays } : {}),
   };
-  const metrics = computeReorderMetrics(salesAgg, stock, metricsOpts);
+  const metrics = computeMetricsWithFileSales(salesAgg, stock, file, metricsOpts);
 
   // Pack-multiple rounding (SPEC §14, TASKS T25) — the reorderQty() calculation itself is already
   // done above; this only wraps the result by joining ProductRow.packSize (computeReorderMetrics
@@ -116,7 +139,10 @@ export async function buildReorderReport(
   const products = await deps.warehouse.queryProducts(metrics.map((row) => row.variantId));
   const packRounded = applyPackRounding(metrics, products);
 
-  const warnings = new Set<string>();
+  const warnings = new Set<string>([
+    ...fileSalesWarnings(file, windowDays, deps.clock.now()),
+    ...noSalesHistoryWarning(itemsWithoutSalesHistory(salesAgg, stock, file, syncState).size),
+  ]);
   const itemsByStore = new Map<string, ReorderLineItem[]>();
   for (const row of packRounded) {
     for (const w of row.warnings) warnings.add(`[${row.storeId}:${row.variantId}] ${w}`);
@@ -154,7 +180,6 @@ export async function buildReorderReport(
 
   // The report depends on both receipts (sales window) and inventory (current stock) — freshness is
   // judged by the older of the two (SPEC §9, core/freshness.ts shared with the T9 MCP query tools).
-  const syncState = await deps.warehouse.getSyncState();
   const freshness = computeFreshness(
     syncState,
     ["receipts", "inventory"],
@@ -538,7 +563,7 @@ async function main(): Promise<void> {
 }
 
 if (isMainModule(import.meta.url)) {
-  main().catch((err: unknown) => {
+  runCli(main).catch((err: unknown) => {
     console.error(err instanceof Error ? err.message : err);
     process.exitCode = 1;
   });

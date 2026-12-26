@@ -75,10 +75,25 @@ function optionalPositiveNumber(label: string) {
   );
 }
 
+/**
+ * `new Date()` accepts almost anything: 46023 becomes 1970 and "1" becomes 2001, which silently
+ * corrupts average daily sales. So bare numbers are refused (XLSX serial numbers are converted by
+ * the adapter before they get here) and the year has to be plausible.
+ */
 function optionalDate(label: string) {
+  const error = `${label} must be a date such as 2026-09-01.`;
   return z.preprocess(
-    blankToUndefined,
-    z.coerce.date({ error: `${label} must be a date.` }).optional(),
+    (v) => {
+      const value = blankToUndefined(v);
+      const bareNumber =
+        typeof value === "number" ||
+        (typeof value === "string" && /^\d+(\.\d+)?$/.test(value.trim()));
+      return bareNumber ? "not a date" : value;
+    },
+    z.coerce
+      .date({ error })
+      .refine((d) => d.getUTCFullYear() >= 2000 && d.getUTCFullYear() <= 2100, { message: error })
+      .optional(),
   );
 }
 

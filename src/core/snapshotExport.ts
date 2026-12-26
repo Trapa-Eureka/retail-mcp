@@ -14,6 +14,7 @@
  */
 import { stringify } from "csv-stringify/sync";
 import { escapeCsvFormulaPrefix } from "./csvSafety.js";
+import { storeSkuKey } from "./metrics.js";
 import type { InventoryRow, ProductRow, SalesPeriodAggRow } from "./types.js";
 
 /** Minimal input T19 consumes — the same shape as T16's `ParsedCsvExcelFile` (minus stores,
@@ -41,10 +42,6 @@ const COLUMNS = [
   "pack_size",
 ] as const;
 
-function csvKey(storeId: string, variantId: string): string {
-  return `${storeId}:${variantId}`;
-}
-
 /** YYYY-MM-DD in UTC — when T15's `z.coerce.date()` reads it back it becomes the same UTC
  * midnight Date. */
 function formatDateUtc(d: Date): string {
@@ -61,11 +58,13 @@ function formatDateUtc(d: Date): string {
  */
 export function exportSnapshotCsv(source: SnapshotSource): string {
   const productByVariant = new Map(source.products.map((p) => [p.variantId, p]));
-  const salesByKey = new Map(source.salesPeriodAgg.map((s) => [csvKey(s.storeId, s.variantId), s]));
+  const salesByKey = new Map(
+    source.salesPeriodAgg.map((s) => [storeSkuKey(s.storeId, s.variantId), s]),
+  );
 
   const rows = source.inventory.map((inv) => {
     const product = productByVariant.get(inv.variantId);
-    const sales = salesByKey.get(csvKey(inv.storeId, inv.variantId));
+    const sales = salesByKey.get(storeSkuKey(inv.storeId, inv.variantId));
     return {
       // Formula-injection escape (SEC-004, TASKS T32) — a person may open this snapshot
       // directly in Excel/Sheets (see the core/csvSafety.ts doc). Re-import (csvSchema.ts

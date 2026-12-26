@@ -13,12 +13,14 @@
  * are split out as pure functions — injecting `ask()` lets them be tested non-interactively
  * (with a script that pre-decides the answers) without a real terminal.
  */
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { writeFileAtomic } from "../adapters/atomicFile.js";
 import { isMainModule } from "../adapters/mainModule.js";
+import { formatEnvValue, parseEnvFile } from "../core/envFile.js";
 import { exportSnapshotCsv } from "../core/snapshotExport.js";
 import { branchSnapshotFileName } from "../core/snapshotFileName.js";
 
@@ -73,15 +75,9 @@ function isValidTimezone(zone: string): boolean {
   }
 }
 
-/** The last value of `key` in `.env`, without quotes or a trailing comment. */
+/** The value of `key` in `.env`, read the way the CLIs load it (`export `, quotes, comments, last line wins). */
 function existingValue(envContent: string, key: string): string | undefined {
-  const matches = [...envContent.matchAll(new RegExp(`^${key}=(.*)$`, "gm"))];
-  const value = matches
-    .at(-1)?.[1]
-    ?.replace(/\s+#.*$/, "")
-    .trim()
-    .replace(/^(["'])(.*)\1$/, "$2");
-  return value === "" ? undefined : value;
+  return parseEnvFile(envContent)[key];
 }
 
 /** The BUSINESS_TIMEZONE already in `.env`. */
@@ -182,6 +178,11 @@ export interface ConsolidatedOnboardAnswers {
 
 export type OnboardAnswers = BranchOnboardAnswers | ConsolidatedOnboardAnswers;
 
+/** Saved values never go through a shell, so a leading `~` has to be expanded here. */
+async function askFolder(ask: AskFn, question: string): Promise<string> {
+  return (await askRequired(ask, question)).replace(/^~(?=$|\/)/, () => homedir());
+}
+
 export async function collectOnboardAnswers(
   ask: AskFn,
   existing: ExistingSettings = {},
@@ -207,7 +208,7 @@ export async function collectOnboardAnswers(
   if (databaseUrlRaw.toLowerCase() === "none") databaseUrl = null;
 
   if (mode === "consolidated") {
-    const collectDir = await askRequired(
+    const collectDir = await askFolder(
       ask,
       "Path of the collection folder where branch snapshots arrive?",
     );
@@ -226,10 +227,10 @@ export async function collectOnboardAnswers(
     DEFAULT_EXAMPLE_STORE_NAME,
   );
 
-  const watchDir = await askRequired(ask, "Path of the folder to watch for CSV/Excel files?");
+  const watchDir = await askFolder(ask, "Path of the folder to watch for CSV/Excel files?");
   let snapshotDir: string;
   for (;;) {
-    snapshotDir = await askRequired(
+    snapshotDir = await askFolder(
       ask,
       "Path of the folder to save snapshot CSVs to (must differ from the watched folder)?",
     );
@@ -320,7 +321,7 @@ export function mergeEnvFile(
     if (!(key in updates)) return line;
     keysHandled.add(key);
     const value = updates[key];
-    return value === undefined || value === null ? line : `${key}=${value}`;
+    return value === undefined || value === null ? line : `${key}=${formatEnvValue(value)}`;
   });
 
   const toAppend = Object.entries(updates).filter(
@@ -331,7 +332,7 @@ export function mergeEnvFile(
 
   const isBlankFile = updatedLines.length === 1 && updatedLines[0] === "";
   const header = isBlankFile ? [] : updatedLines;
-  const appendedLines = toAppend.map(([key, value]) => `${key}=${value}`);
+  const appendedLines = toAppend.map(([key, value]) => `${key}=${formatEnvValue(value)}`);
   return (
     [
       ...header,
@@ -391,6 +392,27 @@ export function buildExampleTemplateCsv(
     ],
     salesPeriodAgg: [],
   });
+}
+
+/**
+ * Puts the example template into the watch folder only when there is no inventory file yet. The
+ * scan reads the newest file, so adding (or overwriting) one next to real data would replace the
+ * inventory with the example. Returns the created path, or null when nothing was written.
+ */
+export async function writeExampleTemplate(
+  watchDir: string,
+  storeName: string,
+  now: Date = new Date(),
+): Promise<string | null> {
+  await mkdir(watchDir, { recursive: true });
+  const entries = await readdir(watchDir, { withFileTypes: true });
+  if (entries.some((e) => e.isFile() && /\.(csv|xlsx)$/i.test(e.name))) return null;
+  const templatePath = path.join(watchDir, EXAMPLE_TEMPLATE_FILE_NAME);
+  await writeFile(templatePath, buildExampleTemplateCsv(now, storeName), {
+    encoding: "utf8",
+    flag: "wx",
+  });
+  return templatePath;
 }
 
 // ── CLI entry point ─────────────────────────────────────────────────────────
@@ -459,13 +481,12 @@ async function main(): Promise<void> {
     console.log(`Settings saved to ${ENV_PATH} (permissions 0600).`);
 
     if (answers.mode === "branch") {
-      const { mkdir } = await import("node:fs/promises");
-      await mkdir(answers.watchDir, { recursive: true });
-      const templatePath = path.join(answers.watchDir, EXAMPLE_TEMPLATE_FILE_NAME);
-      await writeFile(templatePath, buildExampleTemplateCsv(new Date(), answers.storeName), "utf8");
+      const templatePath = await writeExampleTemplate(answers.watchDir, answers.storeName);
       console.log(
-        `Created an example template file: ${templatePath}\n` +
-          "Open this file and fill it with your real inventory data, or replace it with a file in the same format.",
+        templatePath === null
+          ? `${answers.watchDir} already holds an inventory file, so no example template was added.`
+          : `Created an example template file: ${templatePath}\n` +
+              "Open this file and fill it with your real inventory data, or replace it with a file in the same format.",
       );
     }
 

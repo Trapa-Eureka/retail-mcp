@@ -25,6 +25,7 @@ import {
   EXPLORE_SQL_MAX_TIMEOUT_MS,
 } from "./adapters/exploreSqlExecutor.js";
 import { createLoyverseClientFromEnv } from "./adapters/loyverseClient.js";
+import { runCli } from "./adapters/loadEnvFile.js";
 import { isMainModule } from "./adapters/mainModule.js";
 import { createSystemClock } from "./adapters/systemClock.js";
 import {
@@ -415,7 +416,10 @@ async function main(): Promise<void> {
 }
 
 if (isMainModule(import.meta.url)) {
-  main().catch((err: unknown) => {
+  // MCP clients may start the server inside an unrelated project, whose settings file
+  // (DATABASE_URL is a common name) must not be picked up — only one with CSV_MODE, which
+  // onboarding always writes.
+  runCli(main, { onlyWithKey: "CSV_MODE" }).catch((err: unknown) => {
     console.error(err instanceof Error ? err.message : err);
     process.exitCode = 1;
   });

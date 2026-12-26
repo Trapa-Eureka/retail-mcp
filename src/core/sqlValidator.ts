@@ -176,6 +176,8 @@ function skipQuoted(sql: string, from: number, backslashEscapes: boolean): numbe
  * (the original is returned). Comment markers inside strings, quoted identifiers and dollar quotes
  * are not comments, so this follows the Postgres lexing rules (assuming the default
  * `standard_conforming_strings=on`). Quoted contents are kept, so they are still checked.
+ * The result has the same length as `sql` (each comment becomes that many spaces), so an index into
+ * it is also an index into the original.
  */
 function stripSqlComments(sql: string, blankQuotedSemicolons = false): string {
   let result = "";
@@ -184,13 +186,15 @@ function stripSqlComments(sql: string, blankQuotedSemicolons = false): string {
     const c = sql[i]!;
     let end = i + 1;
     if (sql.startsWith("--", i)) {
-      i = skipLineComment(sql, i);
-      result += " ";
+      end = skipLineComment(sql, i);
+      result += " ".repeat(end - i);
+      i = end;
       continue;
     }
     if (sql.startsWith("/*", i)) {
-      i = skipBlockComment(sql, i);
-      result += " ";
+      end = skipBlockComment(sql, i);
+      result += " ".repeat(end - i);
+      i = end;
       continue;
     }
     if (c === "'" || c === '"') {
@@ -234,7 +238,9 @@ function hasSecondStatement(sql: string): boolean {
 
 /**
  * Validates that `sql` is a single SELECT/WITH (CTE) query statement. On success returns the
- * SQL with any trailing semicolon removed; on violation throws an error carrying the cause.
+ * SQL with any trailing semicolon removed (comments are kept, so the result can end in a `--`
+ * comment — put a newline after it before appending anything); on violation throws an error
+ * carrying the cause.
  */
 export function validateReadOnlySql(sql: string): string {
   const trimmed = sql.trim();
@@ -242,8 +248,8 @@ export function validateReadOnlySql(sql: string): string {
     throw new Error("SQL is empty. Enter a query statement starting with select or with.");
   }
 
-  const analyzed = stripSqlComments(trimmed).trim();
-  const withoutTrailingSemicolon = analyzed.replace(/;\s*$/, "");
+  const stripped = stripSqlComments(trimmed);
+  const withoutTrailingSemicolon = stripped.trim().replace(/;\s*$/, "");
 
   if (hasSecondStatement(trimmed)) {
     throw new Error(
@@ -278,5 +284,8 @@ export function validateReadOnlySql(sql: string): string {
     }
   }
 
-  return trimmed.replace(/;\s*$/, "");
+  // The trailing semicolon may be followed by comments, so locate it in the comment-free text.
+  const code = stripped.trimEnd();
+  if (!code.endsWith(";")) return trimmed;
+  return trimmed.slice(0, code.length - 1) + trimmed.slice(code.length);
 }

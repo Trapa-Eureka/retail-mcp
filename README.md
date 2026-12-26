@@ -56,7 +56,7 @@ The questions come in this order.
 8. **Resend API key (optional)** — you can skip this with Enter for now (preview only). You fill it in at step 5. If you enter a key, the sender address is asked next.
 9. **Business timezone** — the store's timezone, e.g. `Asia/Manila`. Press Enter to take the value shown as the default. It is saved as `BUSINESS_TIMEZONE`.
 
-When finished, `.env` (settings, readable only by you) is created in the current folder and `template-example.csv` (an example inventory file) in the watch folder.
+When finished, `.env` (settings, readable only by you) is created in the current folder. If the watch folder has no `.csv`/`.xlsx` file yet, `template-example.csv` (an example inventory file) is created in it; existing files are never overwritten. The commands read that settings file from the folder you run them in; a variable already set in your shell takes precedence over it. (The MCP server `retail-mcp` reads it only when it contains `CSV_MODE`, so that an unrelated project's file is never picked up.)
 
 ### 3. Fill In the Inventory File
 
@@ -112,7 +112,7 @@ Register one line in cron on macOS/Linux (`crontab -e` opens an editor). An exam
 - `cd ~/retail-mcp` matters — it must run in the folder set up in step 2 to use the same settings and data.
 - If the file has not changed, the same alert is not sent again within 22 hours. A daily run therefore sends **one alert per day** even when the file stays the same, so that you can tell when it has "silently stopped". (If one day's run is delayed by more than 2 hours, for example because the computer was asleep, the next on-time run may skip that day.)
 - Running it more often (e.g. hourly) does not send the same alert on every run: an unchanged file is sent about once every 22 hours.
-- When a run finishes it returns exit code `0`; if it stops due to an unhandled error, or the receipts (SCM) file could not be processed, `1`. A receipts failure is also reported by email, even when nothing is low on stock. The log file (`scan.log`) contains, alongside the human-readable lines, one JSON line (`{"event":"folder_scan_completed", ...}`) that other tools can read.
+- When a run finishes it returns exit code `0`; if it stops due to an unhandled error, the receipts (SCM) file could not be processed, or (HQ mode) a branch file failed to load, `1`. A receipts failure is also reported by email, even when nothing is low on stock. The log file (`scan.log`) contains, alongside the human-readable lines, one JSON line (`{"event":"folder_scan_completed", ...}`) that other tools can read.
 
 ### Where Data and Settings Live
 
@@ -131,7 +131,7 @@ Register one line in cron on macOS/Linux (`crontab -e` opens an editor). An exam
 
 ### (Optional) Consolidating Multiple Branches — HQ Mode
 
-Once each branch runs the procedure above, a standard-format inventory snapshot appears in its snapshot folder. Collect those files into one folder (any method you already use — shared-drive sync, saving email attachments, etc.) and HQ can query them in consolidated form.
+Once each branch runs the procedure above, a standard-format inventory snapshot appears in its snapshot folder. Collect those files into one folder (any method you already use — shared-drive sync, saving email attachments, etc.) and HQ can query them in consolidated form. Every branch writes the same name, `snapshot.csv`, so give each one its own name in the collection folder (for example `downtown.csv`). When two files cover the same store, the one modified later wins.
 
 Each branch needs its own snapshot file name, or the files overwrite each other. Onboarding sets one (`CSV_SNAPSHOT_FILE_NAME` in `.env`, e.g. `snapshot-downtown-3fa9c1.csv`). A branch set up before this setting keeps writing `snapshot.csv`: run `retail-mcp-onboard` again or add `CSV_SNAPSHOT_FILE_NAME` yourself, then delete the old `snapshot.csv` from the snapshot and collection folders. HQ mode warns when one store appears in two files. `low_stock_threshold` and `pack_size` are stored once per SKU, so HQ mode also warns when branch files give different values.
 
@@ -158,7 +158,7 @@ cd ~/retail-mcp
 claude mcp add retail-mcp --scope project --env BUSINESS_TIMEZONE=Asia/Manila -- retail-mcp
 ```
 
-Replace `Asia/Manila` with the `BUSINESS_TIMEZONE` value in `.env`; the server does not start without it. The server reads its settings from the environment, so if you use an external database, pass `DATABASE_URL` with another `--env` too (otherwise it opens the empty embedded one). In that case leave out `--scope project`: that scope writes the values into `.mcp.json`, a file meant to be committed and shared, and the connection string is a secret.
+Replace `Asia/Manila` with the `BUSINESS_TIMEZONE` value in `.env`; the server does not start without it. A server started in this folder also reads `.env` (when it contains `CSV_MODE`), but if your client starts it somewhere else it only sees the environment — so if you use an external database, pass `DATABASE_URL` with another `--env` too (otherwise it opens the empty embedded one). In that case leave out `--scope project`: that scope writes the values into `.mcp.json`, a file meant to be committed and shared, and the connection string is a secret.
 
 The query tools are read-only. `sync_now`, which writes data, and `explore_sql`, which runs arbitrary SQL, are disabled by default; the conditions for enabling them and the risks are in "Operations Details" below and in `docs/DESIGN.md` §12.4.
 
@@ -242,7 +242,7 @@ With macOS `launchd`, put the same command in `ProgramArguments` of `~/Library/L
 
 **Email send retries**: If a Resend request fails before an HTTP response is received (timeout, socket dropped after connecting, etc.), it is recorded as "unknown whether it was sent" in `agent_send_log.status='unknown'` and is not retried automatically. Only cases where the server was definitely not reached, such as DNS failure or connection refused, are `failed`. After a human checks the Resend dashboard and re-runs with the same `run_id`, the Resend `Idempotency-Key` prevents duplicate sending — but this is allowed **only within 23 hours of the first attempt (24 hours − 1 hour safety margin)**; after that it is refused with `SendRetryRefusedError` and you are told to run with a new run_id. On a retry within 23 hours, if the previous run was stuck at `sending`, that row is closed as `unknown(stale_sending)` and the run proceeds. Retries after `failed` have no time limit. If `--run-id` is omitted, every run gets a new run_id.
 
-**Retention policy**: `agent_send_log` (one row per run) and `inventory_snapshots` (full inventory per Loyverse sync) keep growing. `npm run cleanup` (humans only, `CLEANUP_RETENTION_DAYS` default 90 days) deletes old rows — dry-run by default, actual deletion with `--confirm`.
+**Retention policy**: `agent_send_log` (one row per run) and `inventory_snapshots` (full inventory per Loyverse sync) keep growing. `npm run cleanup` (humans only, `CLEANUP_RETENTION_DAYS` default 90 days) deletes old rows — dry-run by default, actual deletion with `--confirm`. It reads the settings file at the repository root (`npm run` starts there; so a `DATABASE_URL` there is the target; variables already set in the shell win) and prints the target database first — check that line before adding `--confirm`.
 
 **Backup/restore**: Embedded PGlite is plain files under `RETAIL_MCP_DATA_DIR` (default `.retail-mcp/data/`). Stop the process and copy the whole directory to back up; restore it to a new location and point the same environment variable at it to recover. For an external DB, use that service's managed backups.
 

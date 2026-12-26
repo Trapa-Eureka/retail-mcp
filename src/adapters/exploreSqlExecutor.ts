@@ -76,7 +76,8 @@ export function createExploreSqlExecutor(provider: DbConnectionProvider): Explor
             String(timeoutMs),
           ]);
           const { rows } = await session.query<Record<string, unknown>>(
-            `select * from (${validatedSql}) as explore_sql_subquery limit $1`,
+            // The newlines keep a trailing "--" comment from swallowing the closing parenthesis.
+            `select * from (\n${validatedSql}\n) as explore_sql_subquery limit $1`,
             [limit + 1], // +1 to detect truncation.
           );
           const truncated = rows.length > limit;

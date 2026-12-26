@@ -8,11 +8,22 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 
 ### Fixed
 
+- MCP query tools and the reorder report count the sales read from inventory files, not only Loyverse receipts.
+- The folder scan skips Excel lock files (`~$*.xlsx`) and `._` files, keeps the low-stock alert when the SCM receipts store cannot be decided, and no longer cuts SKUs or store names at a `:`.
+- Running onboarding again no longer overwrites `template-example.csv`, and no example file is added to a watch folder that already holds an inventory file (the newer example would have been scanned in place of the real data).
+- XLSX formula cells that compute 0 are read as 0 instead of rejecting the whole file. CSV rows made only of commas are skipped.
+- XLSX date cells without a date format are read as Excel serial numbers instead of as 1970. Bare numbers and years outside 2000–2100 are rejected as sales period dates.
+- HQ mode applies branch files oldest first, so an older copy no longer overwrites newer stock, and exits with code 1 when a branch file fails.
+- The release workflow refuses to publish a tag that does not point at a commit on main.
+- Where macOS hides the network address from a process, every Mac reports the same one, so a lock held by another computer on a shared folder could be taken over although the hostnames differed. The hostname now decides there. So on a macOS virtual machine that hides the address, or for a lock left by an earlier version, a crash lock needs deleting by hand if the hostname has changed since.
 - After a Wi-Fi or VPN change, the lock left by a crashed process was taken for another computer's and had to be deleted by hand. Locks now also record a hashed machine identifier. It works on a physical Mac whatever the network, and on Linux until the next reboot as long as the hostname stays the same; Windows and macOS virtual machines behave as before. A lock left by an earlier version still needs deleting by hand in that situation.
 - Two processes could open the same embedded database, silently losing writes: when `RETAIL_MCP_DATA_DIR` was spelled differently (trailing slash, symlink), when their locale or time zone differed (for example cron and a terminal), or when both reclaimed a crashed process's lock at once. **Stop all running retail-mcp processes when upgrading.**
 - A blank `RETAIL_MCP_DATA_DIR=` (as in `.env.example`) opened an in-memory database, so nothing was kept. It now means the default directory.
 - An unreachable `DATABASE_URL` server is reported with the cause instead of a blank line.
 - `npm run cleanup` and `npm run migrate` also print the cause when the database cannot be reached.
+- `npm run cleanup` reads the settings file in the run folder, so it cleans the database configured there, and prints the target database before counting or deleting rows.
+- Loyverse refund lines store their discount with a flipped sign, like quantity and amount. Rows loaded earlier are not rewritten.
+- A `SCM_RECEIPTS_STORE_ID` that is not in the inventory file is reported with the cause and the fix instead of a foreign key violation.
 - `npm run cleanup` refuses a fractional `CLEANUP_RETENTION_DAYS`. A value such as `0.001` would have deleted almost every log and snapshot row.
 - A reorder summary that was cut off or refused is left out instead of mailed, the summary call gives up after 30 seconds without retrying, and a missing `ANTHROPIC_API_KEY` sends the table without a summary instead of stopping the run.
 - On a CSV/Excel-only database, queries and the reorder report use the file scan time as `data_last_synced_at` instead of warning that receipts/inventory were never synced. A stale warning names the store whose scans stopped or whose file has not changed for longer than `STALE_THRESHOLD_HOURS`. Run one scan after upgrading to record it. The snapshot CSV now carries its source file's modification time.
@@ -24,6 +35,8 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 - Onboarding says that an empty database answer keeps an existing `DATABASE_URL`, and `none` removes it.
 - A failure to process the SCM receipts file is now sent by email even when nothing is low on stock, and `retail-mcp-scan` exits with code 1.
 - Onboarding asks for the business timezone and saves `BUSINESS_TIMEZONE`; the README's `claude mcp add` command passes it to the MCP server.
+- `retail-mcp-scan`, `retail-mcp-reorder`, `retail-mcp-migrate` and `retail-mcp` now read `.env` from the folder they run in (the MCP server only if the file contains `CSV_MODE`), so the settings saved by onboarding take effect (before, the scan stopped with "CSV_WATCH_DIR is not set"). Variables already set in the environment take precedence, and empty `KEY=` lines count as unset. Onboarding also expands a leading `~` in folder answers. Note: if your settings file already has `SEND_MODE=live` and your cron line passes `--confirm`, real email can now be sent.
+- `explore_sql` now runs queries that end in a `--` comment, or in a semicolon followed by a comment. Before, they failed with a syntax error.
 - XLSX inventory files whose `store`, `product` or `sku` cells are numbers (for example a typed barcode) are now read. Before, the whole file was rejected with "… is a required column", so no alert was produced. Leading zeros shown by a zero-padded number format are kept.
 - `explore_sql` no longer rejects a semicolon inside a string or quoted name (for example `where name <> '; x'`) as a second statement.
 
