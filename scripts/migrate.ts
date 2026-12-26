@@ -19,6 +19,7 @@
  */
 import { fileURLToPath } from "node:url";
 import { applyMigrationsToDatabaseUrl } from "../src/adapters/migratePg.js";
+import { describeError } from "../src/core/describeError.js";
 
 export { withAdvisoryLock, type LockClient } from "../src/adapters/advisoryLock.js";
 export {
@@ -58,7 +59,7 @@ async function main(): Promise<void> {
 const isMainModule = process.argv[1] === fileURLToPath(import.meta.url);
 if (isMainModule) {
   main().catch((err: unknown) => {
-    console.error(err instanceof Error ? err.message : err);
+    console.error(describeError(err));
     process.exitCode = 1;
   });
 }

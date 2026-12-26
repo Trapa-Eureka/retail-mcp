@@ -17,6 +17,7 @@
  * not pg-only — PGlite auto-migrates its schema on startup, but cleanup is separate).
  */
 import { createWarehouseFromEnv } from "../src/adapters/warehouseFactory.js";
+import { describeError } from "../src/core/describeError.js";
 
 const DEFAULT_RETENTION_DAYS = 90;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -25,7 +26,7 @@ function parseRetentionDays(): number {
   const raw = process.env["CLEANUP_RETENTION_DAYS"];
   if (raw === undefined || raw.trim() === "") return DEFAULT_RETENTION_DAYS;
   const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) {
+  if (!Number.isInteger(n) || n <= 0) {
     throw new Error(
       `CLEANUP_RETENTION_DAYS is invalid: "${raw}". It must be an integer number of days greater than 0.`,
     );
@@ -66,6 +67,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  console.error(err instanceof Error ? err.message : err);
+  console.error(describeError(err));
   process.exitCode = 1;
 });
