@@ -182,6 +182,7 @@ describe("fileLock", () => {
         pid: 4242,
         hostname: "other-host",
         machineId: "11:11:11:11:11:11",
+        hostId: "other-pc",
         isAlive: () => true,
       });
 
@@ -192,6 +193,7 @@ describe("fileLock", () => {
         acquireFileLock(targetPath, {
           hostname: "this-host",
           machineId: "22:22:22:22:22:22",
+          hostId: "this-pc",
           isAlive: () => false,
         }),
       ).rejects.toThrow(/another host|liveness cannot be checked/);
@@ -303,6 +305,7 @@ describe("fileLock", () => {
         pid: 4242,
         hostname: "same-hostname",
         machineId: "aa:aa:aa:aa:aa:aa",
+        hostId: "first-pc",
         isAlive: () => true,
       });
 
@@ -313,6 +316,7 @@ describe("fileLock", () => {
         acquireFileLock(targetPath, {
           hostname: "same-hostname",
           machineId: "bb:bb:bb:bb:bb:bb",
+          hostId: "second-pc",
           isAlive: () => false,
         }),
       ).rejects.toThrow(/another host|liveness cannot be checked/);

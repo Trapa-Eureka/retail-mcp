@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { hostname as osHostname, networkInterfaces } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
+import { defaultGetHostId } from "./hostId.js";
 
 /** Pause between attempts that lost a race, so the other process can finish its few file calls. */
 const CONTENTION_DELAY_MS = 50;
@@ -38,6 +39,8 @@ export interface FileLockOptions {
   /** For test injection (second adversarial review SR2-LOCK-001). Default: defaultGetMachineId()
    * (MAC address of the first non-internal network interface, undefined if unavailable). */
   machineId?: string;
+  /** For test injection; null means "no id". Default: defaultGetHostId(). */
+  hostId?: string | null;
   /**
    * For test injection (OPS-002) — returns the start time of the process running under the
    * given pid as a string if it can be determined, or null if not (unsupported platform, no
@@ -66,6 +69,10 @@ interface LockFileContent {
    * environments where it cannot be determined (no network interface etc.), fall back to the
    * existing hostname judgement. */
   machineId?: string;
+  /** An identifier of the machine that survives network changes (see hostId.ts). Equal values
+   * prove the same machine even when MAC and hostname differ; differing or missing values prove
+   * nothing. */
+  hostId?: string;
   /** A random value that distinguishes the actual run instance that created this lock, even
    * with the same pid/hostname (release() checks this value as well as the pid — OPS-002 hardening). */
   nonce?: string;
@@ -300,6 +307,7 @@ export async function acquireFileLock(
   const machineId = opts.machineId ?? defaultGetMachineId();
   const getProcessStartedAt = opts.getProcessStartedAt ?? defaultGetProcessStartedAt;
   const lockPath = await lockPathFor(targetPath);
+  const hostId = opts.hostId === undefined ? defaultGetHostId() : (opts.hostId ?? undefined);
   let reclaimBlocked = false;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -314,6 +322,7 @@ export async function acquireFileLock(
       // field entirely — this differs from explicitly writing `machineId: undefined` (the intent
       // is for it to be treated as "this signal is absent", the same as an older lock).
       ...(machineId !== undefined ? { machineId } : {}),
+      ...(hostId !== undefined ? { hostId } : {}),
     };
     if (await tryCreateLockFile(lockPath, content)) {
       return {
@@ -360,11 +369,16 @@ export async function acquireFileLock(
     // If either side lacks a machineId (a lock from before machineId was introduced, a sandbox
     // without network interfaces, etc.), fall back to the hostname judgement without this
     // signal — hostname presence was guaranteed above, so it is always comparable here.
+    //
+    // The MAC of "the first interface" follows Wi-Fi and VPN state, so a matching hostId proves
+    // the same machine before any of the above is consulted.
+    const sameHostId = hostId !== undefined && holder.hostId === hostId;
     const holderMachineId = typeof holder.machineId === "string" ? holder.machineId : undefined;
     const crossHost =
-      holderMachineId !== undefined && machineId !== undefined
+      !sameHostId &&
+      (holderMachineId !== undefined && machineId !== undefined
         ? holderMachineId !== machineId
-        : holder.hostname !== hostname;
+        : holder.hostname !== hostname);
     if (crossHost) {
       throw new FileLockBusyError(lockPath, holder.pid, holder.acquiredAt, holder.hostname);
     }
