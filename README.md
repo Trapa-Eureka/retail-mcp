@@ -47,7 +47,7 @@ retail-mcp-onboard
 The questions come in this order.
 
 1. **Mode** — enter `branch` (a single branch). For `consolidated`, which combines multiple branches, see "Consolidating Multiple Branches" below.
-2. **DB connection string** — just press Enter (leave empty). The embedded DB on your own computer is then used.
+2. **DB connection string** — just press Enter (leave empty). The embedded DB on your own computer is then used. If `.env` already has a `DATABASE_URL`, Enter keeps it and `none` removes it.
 3. **Store or branch name** — how this store should appear in alerts, e.g. `Downtown Store`. It is written into the `store` column of the example file. Store and product names are never fixed in the tool: every row of your inventory file carries its own `store` and `product` values, so a single file can hold several stores.
 4. **Folder to watch** — the folder where you will put inventory files. Example: `~/retail-mcp/watch`. It is created if it does not exist.
 5. **Snapshot folder** — the folder where the tool writes its result files. It must be a **different** folder from the watch folder. Example: `~/retail-mcp/snapshot`.
@@ -68,7 +68,7 @@ Open `template-example.csv` in the watch folder and you will see these columns.
 | `product` | Required | Human-readable product name |
 | `sku` | Required | Unique product code (always the same value for the same product) |
 | `stock_qty` | Required | Current stock |
-| `sales_qty` · `period_start` · `period_end` | Optional | If all three are given, "average daily sales" is calculated and the decision is made on **how many days the stock lasts** |
+| `sales_qty` · `period_start` · `period_end` | Optional | If all three are given, "average daily sales" is calculated and the decision is made on **how many days the stock lasts**. Write dates year first, e.g. `2026-09-01`; `01/09/2026` is rejected because day and month cannot be told apart |
 | `low_stock_threshold` | Optional | Per-product threshold (falls back to the default from step 2 if absent) |
 | `pack_size` | Optional | Units per pack/box; when given, the suggested order quantity is rounded up to a whole number of packs |
 
@@ -132,6 +132,8 @@ Register one line in cron on macOS/Linux (`crontab -e` opens an editor). An exam
 ### (Optional) Consolidating Multiple Branches — HQ Mode
 
 Once each branch runs the procedure above, a standard-format inventory snapshot appears in its snapshot folder. Collect those files into one folder (any method you already use — shared-drive sync, saving email attachments, etc.) and HQ can query them in consolidated form.
+
+Each branch needs its own snapshot file name, or the files overwrite each other. Onboarding sets one (`CSV_SNAPSHOT_FILE_NAME` in `.env`, e.g. `snapshot-downtown-3fa9c1.csv`). A branch set up before this setting keeps writing `snapshot.csv`: run `retail-mcp-onboard` again or add `CSV_SNAPSHOT_FILE_NAME` yourself, then delete the old `snapshot.csv` from the snapshot and collection folders. HQ mode warns when one store appears in two files.
 
 ```bash
 mkdir -p ~/retail-mcp-hq && cd ~/retail-mcp-hq

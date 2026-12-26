@@ -174,3 +174,34 @@ describe("salesHistoryModeOf", () => {
     expect(salesHistoryModeOf(row)).toBe("history");
   });
 });
+
+describe("sales period dates are year-first only (SPEC §12)", () => {
+  const ROW = { ...BASE, sales_qty: "10" };
+  const parse = (start: unknown, end: unknown = "2026-12-31") =>
+    parseCsvRow({ ...ROW, period_start: start, period_end: end });
+
+  it.each(["01/09/2026", "9/1/2026", "01-09-2026", "Sep 1 2026", "2026-02-30", "2026-13-01"])(
+    "rejects %s instead of guessing",
+    (text) => {
+      expect(() => parse(text)).toThrow(/period_start ".*" is not a date written year-first/);
+    },
+  );
+
+  it.each([
+    "2026-09-01",
+    "2026-9-1",
+    "2026/09/01",
+    "2026.9.1",
+    " 2026-09-01 ",
+    "2026-09-01 00:00:00",
+    "2026-09-01T23:30",
+  ])("reads %s as that calendar day in UTC", (text) => {
+    expect(parse(text).period_start).toEqual(new Date(Date.UTC(2026, 8, 1)));
+  });
+
+  it("still accepts date cells (XLSX) and ISO times with a zone", () => {
+    const cell = new Date(Date.UTC(2026, 8, 1));
+    expect(parse(cell).period_start).toEqual(cell);
+    expect(parse("2026-09-01T00:00:00Z").period_start).toEqual(cell);
+  });
+});

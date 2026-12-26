@@ -1054,6 +1054,22 @@ describe("runConsolidatedScan (HQ consolidated mode, TASKS T20)", () => {
     expect(resources).not.toContain("csv_branch:main-store.csv");
   });
 
+  it("reports a store that two files cover, and nothing for separate stores", async () => {
+    const { warehouse } = await makeWarehouse();
+    const header = "store,product,sku,stock_qty\n";
+    await writeFile(join(collectDir, "snapshot.csv"), `${header}North,Cola,SKU-COLA,3\n`, "utf8");
+    await writeFile(join(collectDir, "south.csv"), `${header}South,Cola,SKU-COLA,4\n`, "utf8");
+    const scan = () =>
+      runConsolidatedScan({ warehouse, clock: createFixedClock(NOW_ISO) }, { collectDir });
+
+    expect((await scan()).duplicateStores).toEqual([]);
+
+    await writeFile(join(collectDir, "north-new.csv"), `${header}North,Cola,SKU-COLA,9\n`, "utf8");
+    expect((await scan()).duplicateStores).toEqual([
+      { storeId: "North", files: ["north-new.csv", "snapshot.csv"] },
+    ]);
+  });
+
   it("throws a clear error when the collect folder is empty", async () => {
     const { warehouse } = await makeWarehouse();
     await expect(

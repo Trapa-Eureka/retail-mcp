@@ -6,6 +6,7 @@ import {
   buildExampleTemplateCsv,
   collectOnboardAnswers,
   envUpdatesFor,
+  existingSettings,
   existingTimezone,
   mergeEnvFile,
   writeEnvFile,
@@ -50,6 +51,9 @@ describe("collectOnboardAnswers", () => {
       storeName: "Downtown Store",
       watchDir: "/tmp/watch",
       snapshotDir: "/tmp/snapshot",
+      snapshotFileName: expect.stringMatching(
+        /^snapshot-downtown-store-[0-9a-f]{6}\.csv$/,
+      ) as string,
       defaultLowStockThreshold: 10,
       recipient: "owner@example.com",
       businessTimezone: "Asia/Manila",
@@ -108,7 +112,7 @@ describe("collectOnboardAnswers", () => {
 
   it("HQ mode — DATABASE_URL is included in answers when given", async () => {
     const ask = scriptedAsk(["consolidated", "postgres://x", "/tmp/collect", ""]);
-    const answers = await collectOnboardAnswers(ask, "Europe/Paris");
+    const answers = await collectOnboardAnswers(ask, { timezone: "Europe/Paris" });
     expect(answers).toEqual({
       mode: "consolidated",
       collectDir: "/tmp/collect",
@@ -217,6 +221,59 @@ describe("business timezone question", () => {
     expect(existingTimezone("BUSINESS_TIMEZONE=Nowhere/City\n")).toBeUndefined();
     expect(existingTimezone("BUSINESS_TIMEZONE=\n")).toBeUndefined();
     expect(existingTimezone("")).toBeUndefined();
+  });
+});
+
+describe("DATABASE_URL question when .env already has one", () => {
+  const stored = "postgres://localhost:5432/db";
+  const env = `DATABASE_URL=${stored}\nANTHROPIC_API_KEY=keep\n`;
+
+  async function onboard(answer: string, envContent: string) {
+    const questions: string[] = [];
+    const ask = scriptedAsk(["consolidated", answer, "/tmp/collect", "Asia/Manila"]);
+    const answers = await collectOnboardAnswers((q) => {
+      questions.push(q);
+      return ask(q);
+    }, existingSettings(envContent));
+    return { question: questions[1]!, merged: mergeEnvFile(envContent, envUpdatesFor(answers)) };
+  }
+
+  it("says that an empty answer keeps it, without showing the value", async () => {
+    const { question, merged } = await onboard("", env);
+    expect(question).toMatch(/already set.*KEEP/);
+    expect(question).not.toContain(stored);
+    expect(merged).toContain(`DATABASE_URL=${stored}`);
+  });
+
+  it("removes it when the answer is none", async () => {
+    const { merged } = await onboard("none", `${env}DATABASE_URL=${stored}\n`);
+    expect(merged).not.toContain("DATABASE_URL");
+    expect(merged).toContain("ANTHROPIC_API_KEY=keep");
+  });
+
+  it("offers the embedded database when nothing is stored", async () => {
+    const { question, merged } = await onboard("", "DATABASE_URL=\n");
+    expect(question).toContain("Leave empty to use the local embedded PGlite");
+    expect(question).not.toContain("already set");
+    expect(merged).toContain("DATABASE_URL=\n");
+  });
+});
+
+describe("snapshot file name", () => {
+  const branch = ["branch", "", "Downtown", "/tmp/w", "/tmp/s", "5", "owner@example.com", "", ""];
+  const run = (envContent: string, suffix: string) =>
+    collectOnboardAnswers(scriptedAsk(branch), existingSettings(envContent), () => suffix);
+
+  it("is saved to .env and kept when onboarding runs again", async () => {
+    const first = mergeEnvFile("", envUpdatesFor(await run("", "a1")));
+    expect(first).toContain("CSV_SNAPSHOT_FILE_NAME=snapshot-downtown-a1.csv\n");
+    const second = mergeEnvFile(first, envUpdatesFor(await run(first, "b2")));
+    expect(second).toBe(first);
+  });
+
+  it("notices a branch that has been writing snapshot.csv", () => {
+    expect(existingSettings("CSV_SNAPSHOT_DIR=/tmp/s\n").usesDefaultSnapshotName).toBe(true);
+    expect(existingSettings("").usesDefaultSnapshotName).toBe(false);
   });
 });
 
