@@ -189,3 +189,45 @@ jobs:
           name: sbom
           path: sbom.json
           retention-days: 90
+
+  # The file lock must still reclaim a dead process's lock after a network change. Unit tests only
+  # fake the MAC address, so this changes a real one on a real Linux kernel, inside a throwaway
+  # network namespace that leaves the runner's own network alone (scripts/lockNetworkCheck.ts).
+  linux-lock-network:
+    name: linux file lock across a network change
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: change the MAC address between holding and reclaiming the lock
+        # sudo drops setup-node's PATH, hence the absolute path of node.
+        run: |
+          cat > "$RUNNER_TEMP/lock-network.sh" <<'SCRIPT'
+          check() { "$1" --import tsx scripts/lockNetworkCheck.ts "${@:2}"; }
+          mac() { ip link set dev dummy0 down; ip link set dev dummy0 address "$1"; ip link set dev dummy0 up; }
+          ip link add dummy0 type dummy
+          ip addr add 10.255.0.1/24 dev dummy0
+          mac 02:00:00:00:00:0a
+
+          # A process that has ended without releasing.
+          check "$1" hold "$2/dead"
+          mac 02:00:00:00:00:0b
+          check "$1" check "$2/dead"
+
+          # A running process: refused, then reclaimed once it has been killed.
+          # Not through check(): $! must be node itself, not a subshell around it.
+          "$1" --import tsx scripts/lockNetworkCheck.ts hold "$2/live" --stay &
+          holder=$!
+          timeout 30 bash -c "until [ -s '$2/live.lock' ]; do sleep 0.2; done"
+          mac 02:00:00:00:00:0c
+          check "$1" check "$2/live" --expect-busy
+          kill -9 "$holder"
+          wait "$holder" || true
+          check "$1" check "$2/live"
+          SCRIPT
+          sudo unshare --net -- bash -euxo pipefail "$RUNNER_TEMP/lock-network.sh" "$(which node)" "$RUNNER_TEMP"
