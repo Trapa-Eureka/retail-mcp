@@ -129,10 +129,8 @@ export interface ProductRow {
    *   empty) → overwrite with null even if a value exists.
    * - a value = set to this value.
    *
-   * `upsertProductsOn` in `pgWarehouse.ts` actually implements this distinction — across the whole
-   * batch (one file), "if any row is not undefined" the field is considered owned by this upsert and
-   * the entire column is overwritten (column presence is a per-file-header property, so it does not
-   * vary row by row within one file — it is either all undefined or all not).
+   * `upsertProductsOn` in `pgWarehouse.ts` applies this row by row. A CSV/Excel file has the same
+   * columns on every row; HQ consolidated mode can mix them (`core/consolidatedProducts.ts`).
    */
   lowStockThreshold?: Numeric | null;
   /**

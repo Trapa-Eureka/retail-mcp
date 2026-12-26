@@ -93,7 +93,8 @@ function utcDay(year: number, month: number, day: number): Date | null {
   return date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date : null;
 }
 
-function parseDateText(text: string): Date | null {
+/** A year-first date text as UTC midnight of that day (or the instant, when it has a zone). */
+export function parseDateText(text: string): Date | null {
   const plain = YEAR_FIRST_DATE.exec(text);
   if (plain) return utcDay(Number(plain[1]), Number(plain[3]), Number(plain[4]));
   const full = ISO_DATE_TIME_WITH_ZONE.exec(text);

@@ -9,6 +9,8 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 ### Fixed
 
 - On a CSV/Excel-only database, queries and the reorder report use the file scan time as `data_last_synced_at` instead of warning that receipts/inventory were never synced. A stale warning names the store whose scans stopped or whose file has not changed for longer than `STALE_THRESHOLD_HOURS`. Run one scan after upgrading to record it. The snapshot CSV now carries its source file's modification time.
+- The `date` column of the SCM receipts file must be written year first too. `01/09/2026` was read as 9 January, and slash or dot dates could land one day early east of UTC. **Receipt files with day- or month-first dates need the column reformatted.** Receipt rows already stored under the shifted date are not removed, so re-reading the same file can leave both rows in `purchase_receipts` (alerts and reconciliation use the current file only; a direct query of the table would count both).
+- In HQ consolidated mode, a blank `low_stock_threshold` or `pack_size` in one branch file no longer erases the value from another branch.
 - Sales period dates must be written year first (`2026-09-01`). `01/09/2026` was read as 9 January; it is now rejected with an explanation. **Files that use day- or month-first dates need the column reformatted.**
 - Branch snapshots no longer all have to share the name `snapshot.csv`: onboarding saves `CSV_SNAPSHOT_FILE_NAME`, and HQ mode warns when one store appears in two files. Branches set up earlier need to run onboarding again and delete the old `snapshot.csv`.
 - Onboarding says that an empty database answer keeps an existing `DATABASE_URL`, and `none` removes it.

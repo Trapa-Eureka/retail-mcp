@@ -145,7 +145,7 @@ HQ mode does not send alert emails; it only collects data. Query it via "Query f
 
 ### (Optional) Receipts and Reconciliation
 
-If you manage orders and receipts in Google Sheets or similar, download that sheet as CSV and put it in the `SCM_RECEIPTS_DIR` folder from `.env`. The next scan compares "expected inventory based on the receipts ledger" against actual inventory and, if there is a discrepancy, includes it in the same alert email. The detailed format is in `docs/SPEC.md` §16.
+If you manage orders and receipts in Google Sheets or similar, download that sheet as CSV and put it in the `SCM_RECEIPTS_DIR` folder from `.env`. The next scan compares "expected inventory based on the receipts ledger" against actual inventory and, if there is a discrepancy, includes it in the same alert email. The detailed format is in `docs/SPEC.md` §16. Write the `date` column year first (`2026-09-01`); day- or month-first dates such as `01/09/2026` are rejected.
 
 ---
 

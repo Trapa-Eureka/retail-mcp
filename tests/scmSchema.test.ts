@@ -181,3 +181,22 @@ describe("mapScmRowsToPurchaseReceipts", () => {
     });
   });
 });
+
+describe("receipt dates are year-first only", () => {
+  const parse = (date: string) => parseScmReceiptRow({ ...VALID_INBOUND_ROW, date });
+
+  it.each(["01/09/2026", "9/1/2026", "01.09.2026", "Sep 1 2026", "2026-02-30", "46266"])(
+    "rejects %s instead of guessing",
+    (text) => {
+      expect(() => parse(text)).toThrow(/date ".*" is not a date written year-first/);
+    },
+  );
+
+  // "2026. 9. 1" is how Google Sheets writes dates in the Korean locale.
+  it.each(["2026-09-01", "2026/9/1", "2026.09.01", "2026. 9. 1", "2026. 9. 1."])(
+    "reads %s as that calendar day in UTC on any machine timezone",
+    (text) => {
+      expect(parse(text).date).toEqual(new Date(Date.UTC(2026, 8, 1)));
+    },
+  );
+});
