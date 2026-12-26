@@ -10,9 +10,14 @@
  */
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { hostname as osHostname, networkInterfaces } from "node:os";
-import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+/** Pause between attempts that lost a race, so the other process can finish its few file calls. */
+const CONTENTION_DELAY_MS = 50;
+/** Reads of a lock file that does not parse before it is reported as corrupted. */
+const READ_ATTEMPTS = 3;
 
 export interface FileLock {
   /** Verifies the lock is held by this process, then deletes the lock file. Ignored if another process owns it. */
@@ -36,8 +41,8 @@ export interface FileLockOptions {
   /**
    * For test injection (OPS-002) — returns the start time of the process running under the
    * given pid as a string if it can be determined, or null if not (unsupported platform, no
-   * permission, no such process). Default is `ps -o lstart= -p <pid>` on POSIX (always null on
-   * Windows — see defaultGetProcessStartedAt below).
+   * permission, no such process). Default is `ps -o lstart= -p <pid>` in the C locale and UTC on
+   * POSIX (always null on Windows — see defaultGetProcessStartedAt below).
    */
   getProcessStartedAt?: (pid: number) => string | null;
 }
@@ -70,8 +75,10 @@ interface LockFileContent {
    * same pid reports "alive" but the pid's *current* start time differs from this value, the
    * pid was reused in the meantime and the lock is treated as stale. If null/missing, the
    * existing PID-only judgement is used without this signal (it is not a required signal).
+   * The former `pidStartedAt` field is ignored: it was formatted in the writer's locale and time
+   * zone, so comparing it from a process with other settings deleted live locks.
    */
-  pidStartedAt?: string | null;
+  pidStartedAtUtc?: string | null;
 }
 
 /** Only attempted on POSIX (`ps -o lstart=` is common to macOS/Linux) — Windows has no
@@ -86,6 +93,9 @@ function defaultGetProcessStartedAt(pid: number): string | null {
     const out = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
+      // lstart is printed in the caller's locale and time zone. cron, a desktop app and a
+      // terminal differ in both, and the two sides of the comparison must not.
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
     }).trim();
     return out === "" ? null : out;
   } catch {
@@ -170,21 +180,17 @@ function defaultIsAlive(pid: number): boolean {
   }
 }
 
-function lockPathFor(targetPath: string): string {
-  return `${targetPath}.lock`;
+/**
+ * One directory must map to one lock file however it is spelled (trailing slash, relative path,
+ * symlink, letter case on macOS), so the directory is created first and its real path is used.
+ */
+async function lockPathFor(targetPath: string): Promise<string> {
+  await mkdir(targetPath, { recursive: true });
+  return `${await realpath(targetPath)}.lock`;
 }
 
 async function tryCreateLockFile(lockPath: string, content: LockFileContent): Promise<boolean> {
   try {
-    // The lock file's parent directory may not exist yet — for example the embedded PGlite
-    // default path `.retail-mcp/data` (DESIGN §12.1, first run of a fresh install) starts from
-    // a completely new directory where even the parent `.retail-mcp/` does not exist yet. Found
-    // during work (QA-001 tarball smoke test, `scripts/verifyPack.ts`) — writing with `wx`
-    // directly without mkdir failed with ENOENT. `recursive: true` is safe if it already
-    // exists, and two processes calling mkdir at the same time both succeed without error
-    // (same semantics as POSIX mkdir -p) — the 'wx' exclusive create below does the actual
-    // contention arbitration.
-    await mkdir(path.dirname(lockPath), { recursive: true });
     // 'wx': exclusive create that fails if the file already exists — a single syscall, so even
     // if two processes try at once only one succeeds (no TOCTOU race; the fix for the problem
     // the SPEC §12 spike reproduced).
@@ -196,32 +202,85 @@ async function tryCreateLockFile(lockPath: string, content: LockFileContent): Pr
   }
 }
 
-async function readLockFile(lockPath: string): Promise<LockFileContent | null> {
-  let raw: string;
+interface LockFile {
+  content: LockFileContent;
+  /** The file exactly as read, to tell whether it has been replaced since. */
+  raw: string;
+}
+
+async function readRaw(lockPath: string): Promise<string | null> {
   try {
-    raw = await readFile(lockPath, "utf8");
+    return await readFile(lockPath, "utf8");
   } catch (err) {
     if (isNodeErrnoException(err) && err.code === "ENOENT") return null;
     throw err;
   }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      typeof (parsed as { pid?: unknown }).pid === "number" &&
-      typeof (parsed as { acquiredAt?: unknown }).acquiredAt === "string"
-    ) {
-      return parsed as LockFileContent;
-    }
-    throw new Error("Unexpected format.");
-  } catch (err) {
-    throw new Error(
-      `Cannot parse the contents of ${lockPath} (it may be corrupted). ` +
-        "Verify that no other process is using this directory, then delete the file manually.",
-      { cause: err },
-    );
+}
+
+function parseLockFile(raw: string): LockFileContent {
+  const parsed: unknown = JSON.parse(raw);
+  if (
+    typeof parsed === "object" &&
+    parsed !== null &&
+    typeof (parsed as { pid?: unknown }).pid === "number" &&
+    typeof (parsed as { acquiredAt?: unknown }).acquiredAt === "string"
+  ) {
+    return parsed as LockFileContent;
   }
+  throw new Error("Unexpected format.");
+}
+
+async function readLockFile(lockPath: string): Promise<LockFile | null> {
+  for (let attempt = 1; ; attempt++) {
+    const raw = await readRaw(lockPath);
+    if (raw === null) return null;
+    try {
+      return { content: parseLockFile(raw), raw };
+    } catch (err) {
+      // Creating the file and writing its content are not one step — another process may be
+      // between the two.
+      if (attempt < READ_ATTEMPTS) {
+        await sleep(CONTENTION_DELAY_MS);
+        continue;
+      }
+      throw new Error(
+        `Cannot parse the contents of ${lockPath} (it may be corrupted). ` +
+          "Verify that no other process is using this directory, then delete the file manually.",
+        { cause: err },
+      );
+    }
+  }
+}
+
+async function removeIfPresent(filePath: string): Promise<void> {
+  try {
+    await rm(filePath);
+  } catch (err) {
+    if (!(isNodeErrnoException(err) && err.code === "ENOENT")) throw err;
+  }
+}
+
+/**
+ * Deletes a stale lock, but only if it is still the file that was judged stale. Without the
+ * exclusive helper file, two processes reclaiming at once could both succeed: the slower one
+ * deletes the lock the faster one has just created. Returns false when another process holds the
+ * helper file. A helper file left by a crash is not removed automatically (that would reopen the
+ * same race) — acquireFileLock reports its path.
+ */
+async function reclaimStaleLock(lockPath: string, staleRaw: string): Promise<boolean> {
+  const reclaimPath = `${lockPath}.reclaim`;
+  try {
+    await writeFile(reclaimPath, "", { flag: "wx" });
+  } catch (err) {
+    if (isNodeErrnoException(err) && err.code === "EEXIST") return false;
+    throw err;
+  }
+  try {
+    if ((await readRaw(lockPath)) === staleRaw) await removeIfPresent(lockPath);
+  } finally {
+    await removeIfPresent(reclaimPath);
+  }
+  return true;
 }
 
 /**
@@ -240,7 +299,8 @@ export async function acquireFileLock(
   const hostname = opts.hostname ?? osHostname();
   const machineId = opts.machineId ?? defaultGetMachineId();
   const getProcessStartedAt = opts.getProcessStartedAt ?? defaultGetProcessStartedAt;
-  const lockPath = lockPathFor(targetPath);
+  const lockPath = await lockPathFor(targetPath);
+  let reclaimBlocked = false;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const nonce = randomUUID();
@@ -249,7 +309,7 @@ export async function acquireFileLock(
       acquiredAt: nowFn().toISOString(),
       hostname,
       nonce,
-      pidStartedAt: getProcessStartedAt(pid),
+      pidStartedAtUtc: getProcessStartedAt(pid),
       // exactOptionalPropertyTypes: when machineId could not be determined (undefined), omit the
       // field entirely — this differs from explicitly writing `machineId: undefined` (the intent
       // is for it to be treated as "this signal is absent", the same as an older lock).
@@ -258,22 +318,19 @@ export async function acquireFileLock(
     if (await tryCreateLockFile(lockPath, content)) {
       return {
         async release(): Promise<void> {
-          const current = await readLockFile(lockPath);
+          const current = (await readLockFile(lockPath))?.content ?? null;
           // If it is not ours (different pid, or same pid but another instance's nonce), leave
           // it alone — nonce may be absent in older lock files, in which case compare pid only.
           if (current === null || current.pid !== pid) return;
           if (typeof current.nonce === "string" && current.nonce !== nonce) return;
-          try {
-            await rm(lockPath);
-          } catch (err) {
-            if (!(isNodeErrnoException(err) && err.code === "ENOENT")) throw err;
-          }
+          await removeIfPresent(lockPath);
         },
       };
     }
 
-    const holder = await readLockFile(lockPath);
-    if (holder === null) continue; // Another process released it in the meantime — retry immediately.
+    const lockFile = await readLockFile(lockPath);
+    if (lockFile === null) continue; // Another process released it in the meantime — retry immediately.
+    const holder = lockFile.content;
 
     // Second adversarial review SR2-LOCK-002 — a lock without a hostname field (pre-T34 format)
     // gives no way to tell which host's process created it. Previously, for backward
@@ -318,7 +375,7 @@ export async function acquireFileLock(
       // the pid in the meantime (OPS-002) — ignore the "alive" signal and treat it as stale. If
       // either value is unavailable (older lock, Windows, no permission, etc.), this signal is
       // not used and it is treated as "alive" as before.
-      const recordedStartedAt = holder.pidStartedAt;
+      const recordedStartedAt = holder.pidStartedAtUtc;
       const currentStartedAt = getProcessStartedAt(holder.pid);
       const pidReused =
         typeof recordedStartedAt === "string" &&
@@ -331,11 +388,16 @@ export async function acquireFileLock(
 
     // Stale lock — left by a dead process (isAlive false) or the pid was reused, so reclaim it
     // and retry.
-    try {
-      await rm(lockPath);
-    } catch (err) {
-      if (!(isNodeErrnoException(err) && err.code === "ENOENT")) throw err;
-    }
+    reclaimBlocked = !(await reclaimStaleLock(lockPath, lockFile.raw));
+    if (reclaimBlocked) await sleep(CONTENTION_DELAY_MS);
+  }
+
+  if (reclaimBlocked) {
+    throw new Error(
+      `${lockPath} was left by a process that is no longer running, but ${lockPath}.reclaim ` +
+        "exists, so it cannot be reclaimed. Verify that no retail-mcp process is running, then " +
+        `delete ${lockPath}.reclaim and try again.`,
+    );
   }
 
   throw new Error(

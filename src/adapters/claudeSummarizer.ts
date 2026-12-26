@@ -9,8 +9,11 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { ReorderReport, Summarizer } from "../core/types.js";
 
 const DEFAULT_MODEL = "claude-opus-5";
-// A short 2-3 sentence summary, so even a generous limit is small — just enough to avoid truncated output that would need a retry.
-const MAX_TOKENS = 600;
+// The model's thinking counts against this limit too, so it is well above what 2-3 sentences need.
+const MAX_TOKENS = 2000;
+// The summary is optional and the send waits for it. No retries: the SDK would sleep for whatever
+// retry-after the API asks for.
+const TIMEOUT_MS = 30_000;
 
 const SYSTEM_PROMPT = `You write the summary text for a reorder suggestion email sent to a retail store owner.
 
@@ -72,6 +75,8 @@ export function createClaudeSummarizer(options: ClaudeSummarizerOptions = {}): S
   const model = options.model ?? DEFAULT_MODEL;
   const client = new Anthropic({
     apiKey,
+    timeout: TIMEOUT_MS,
+    maxRetries: 0,
     ...(options.fetchImpl !== undefined ? { fetch: options.fetchImpl } : {}),
   });
 
@@ -94,7 +99,27 @@ export function createClaudeSummarizer(options: ClaudeSummarizerOptions = {}): S
           "Claude response has no text block (unexpected response format — check stop_reason).",
         );
       }
-      return textBlock.text.trim();
+      const text = textBlock.text.trim();
+      // Anything but a finished answer (cut off at max_tokens, refusal) must not reach the owner.
+      if (response.stop_reason !== "end_turn" || text === "") {
+        throw new Error(
+          `Claude did not finish the summary (stop_reason: ${response.stop_reason}).`,
+        );
+      }
+      return text;
+    },
+  };
+}
+
+/**
+ * For the agent entry point: creates the client only when a summary is actually requested, so a
+ * missing ANTHROPIC_API_KEY costs the summary (the agent continues with the table only) instead of
+ * stopping the whole run.
+ */
+export function createLazyClaudeSummarizer(options: ClaudeSummarizerOptions = {}): Summarizer {
+  return {
+    async summarize(input: ReorderReport): Promise<string> {
+      return createClaudeSummarizer(options).summarize(input);
     },
   };
 }

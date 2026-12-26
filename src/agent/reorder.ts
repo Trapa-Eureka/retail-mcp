@@ -33,7 +33,7 @@ import type {
   Summarizer,
   Warehouse,
 } from "../core/types.js";
-import { createClaudeSummarizer } from "../adapters/claudeSummarizer.js";
+import { createLazyClaudeSummarizer } from "../adapters/claudeSummarizer.js";
 import { createLoyverseClientFromEnv } from "../adapters/loyverseClient.js";
 import { isMainModule } from "../adapters/mainModule.js";
 import { createResendEmailProvider } from "../adapters/resendProvider.js";
@@ -508,7 +508,7 @@ async function main(): Promise<void> {
         warehouse,
         clock,
         notificationProvider: createResendEmailProvider(),
-        summarizer: createClaudeSummarizer(),
+        summarizer: createLazyClaudeSummarizer(),
       },
       {
         businessTimezone,
