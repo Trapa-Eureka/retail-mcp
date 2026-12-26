@@ -128,7 +128,7 @@ export interface Clock { now(): Date }
 | Tool | Input (defaults) | Returns |
 |---|---|---|
 | `sell_through` | store_id?, category?, period_days=30, order=asc\|desc(default fixed in T9: desc), top=20 | Per-item approximate sell-through table (with a footnote on the approximation formula) |
-| `inventory_status` | store_id?, below_days_cover? | Current stock + days of cover |
+| `inventory_status` | store_id?, below_days_cover? | Current stock + days of cover (the filter also keeps items with no sales history that are below `low_stock_threshold`, `judged_by=low_stock_threshold`) |
 | `stockout_risk` | store_id?, lead_time_days=7, safety_days=3 | At-risk items + projected stockout date (today + days of cover, YYYY-MM-DD) |
 | `reorder_suggestions` | store_id?, target_days_cover=21, lead_time_days=7 | Suggested quantity table — **same function as the agent** (calls `buildReorderReport()` from `agent/reorder.ts` directly) |
 | `sync_now` | resources?=[all] | Summary of the sync run — for concurrent calls only one runs under an advisory lock, the rest fail immediately |

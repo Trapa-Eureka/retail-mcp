@@ -290,11 +290,24 @@ export async function inventoryStatusTool(
       : [];
   const productByVariant = new Map(products.map((p) => [p.variantId, p]));
   const defaultThreshold = deps.defaultLowStockThreshold ?? DEFAULT_LOW_STOCK_THRESHOLD;
+  /** SPEC §12: the simple-threshold judgment, only for items with unknown sales (per-item override first, else global default). */
+  const judgeByThreshold = (r: ReorderMetricRow) => {
+    if (!unknownKeys.has(JSON.stringify([r.storeId, r.variantId]))) return null;
+    const override = productByVariant.get(r.variantId)?.lowStockThreshold;
+    const threshold =
+      override !== undefined && override !== null ? Number(override) : defaultThreshold;
+    return { low_stock_threshold: threshold, below_threshold: r.inStock < threshold };
+  };
   let rows = computeMetricsWithFileSales(salesAgg, stock, file, { windowDays });
   if (input.belowDaysCover !== undefined) {
-    const threshold = input.belowDaysCover;
-    // ∞ (null) cover is never "below" any finite threshold.
-    rows = rows.filter((r) => r.daysOfCover !== null && r.daysOfCover < threshold);
+    const maxDays = input.belowDaysCover;
+    // ∞ (null) cover is never "below" a finite number of days, but with unknown sales the cover is
+    // null too: those are kept when the simple threshold flags them, like in the scan email.
+    rows = rows.filter((r) =>
+      r.daysOfCover !== null
+        ? r.daysOfCover < maxDays
+        : judgeByThreshold(r)?.below_threshold === true,
+    );
   }
   rows = [...rows].sort((a, b) => {
     if (a.daysOfCover === null && b.daysOfCover === null) return a.name.localeCompare(b.name);
@@ -315,17 +328,13 @@ export async function inventoryStatusTool(
     rows: rows.map((r) => {
       const out = toInventoryStatusRowOut(r);
       // ∞ cover on an item with unknown sales must not read as "not selling, so safe".
-      if (!unknownKeys.has(JSON.stringify([r.storeId, r.variantId]))) return out;
-      // SPEC §12: judge by the simple threshold and say so (per-item override first, else global default).
-      const override = productByVariant.get(r.variantId)?.lowStockThreshold;
-      const threshold =
-        override !== undefined && override !== null ? Number(override) : defaultThreshold;
+      const judged = judgeByThreshold(r);
+      if (judged === null) return out;
       return {
         ...out,
         warnings: [...out.warnings, "No sales history for this item."],
         judged_by: "low_stock_threshold" as const,
-        low_stock_threshold: threshold,
-        below_threshold: r.inStock < threshold,
+        ...judged,
       };
     }),
     meta: buildMeta(

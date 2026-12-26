@@ -141,6 +141,25 @@ describe("on-demand reports over inventory-file sales", () => {
     expect(by("GUM")).toMatchObject({ low_stock_threshold: 5, below_threshold: true });
   });
 
+  it("keeps items without sales history that are below the threshold under below_days_cover", async () => {
+    // COLA: unknown and below. TEA: unknown, equal to the threshold. GUM: 7 days of cover.
+    // MINT: has history with zero sales (infinite cover), so the threshold does not apply to it.
+    await scan(
+      "A,Cola,COLA,1,,,,\nA,Tea,TEA,5,,,,\nA,Gum,GUM,7,28,2026-08-01,2026-08-29,\n" +
+        "A,Mint,MINT,0,0,2026-08-01,2026-08-29,\n",
+    );
+    const ids = async (belowDaysCover: number) =>
+      (await inventoryStatusTool(deps, { belowDaysCover })).rows.map((r) => r.variant_id);
+
+    expect(await ids(10)).toEqual(["GUM", "COLA"]);
+    expect(await ids(7)).toEqual(["COLA"]);
+    expect((await inventoryStatusTool(deps, { belowDaysCover: 7 })).rows[0]).toMatchObject({
+      days_of_cover: null,
+      judged_by: "low_stock_threshold",
+      below_threshold: true,
+    });
+  });
+
   it("applies the store and category filters to file sales", async () => {
     await scan("A,Cola,COLA,5,7,2026-09-01,2026-09-08,\nB,Tea,TEA,5,7,2026-09-01,2026-09-08,\n");
 

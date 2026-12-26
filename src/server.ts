@@ -226,7 +226,10 @@ export function registerTools(server: McpServer, deps: RegisterToolsDeps): strin
     "inventory_status",
     {
       title: "Current stock + days of cover",
-      description: "Returns current stock and days of cover (SPEC §2) per store and item.",
+      description:
+        "Returns current stock and days of cover (SPEC §2) per store and item. below_days_cover " +
+        "keeps items with fewer days of cover, plus items without sales history that are below " +
+        "their low_stock_threshold.",
       inputSchema: {
         store_id: z.string().optional(),
         below_days_cover: z.number().positive().optional(),

@@ -24,6 +24,7 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 - `npm run cleanup` reads the settings file in the run folder, so it cleans the database configured there, and prints the target database before counting or deleting rows.
 - Loyverse refund lines store their discount with a flipped sign, like quantity and amount. Rows loaded earlier are not rewritten.
 - A `SCM_RECEIPTS_STORE_ID` that is not in the inventory file is reported with the cause and the fix instead of a foreign key violation.
+- `inventory_status` with `below_days_cover` keeps items without sales history that are below their `low_stock_threshold`, instead of hiding every item without a days-of-cover figure.
 - `npm run cleanup` refuses a fractional `CLEANUP_RETENTION_DAYS`. A value such as `0.001` would have deleted almost every log and snapshot row.
 - A reorder summary that was cut off or refused is left out instead of mailed, the summary call gives up after 30 seconds without retrying, and a missing `ANTHROPIC_API_KEY` sends the table without a summary instead of stopping the run.
 - On a CSV/Excel-only database, queries and the reorder report use the file scan time as `data_last_synced_at` instead of warning that receipts/inventory were never synced. A stale warning names the store whose scans stopped or whose file has not changed for longer than `STALE_THRESHOLD_HOURS`. Run one scan after upgrading to record it. The snapshot CSV now carries its source file's modification time.
