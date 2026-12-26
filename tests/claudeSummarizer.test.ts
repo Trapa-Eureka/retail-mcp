@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createClaudeSummarizer } from "../src/adapters/claudeSummarizer.js";
+import {
+  createClaudeSummarizer,
+  createLazyClaudeSummarizer,
+} from "../src/adapters/claudeSummarizer.js";
 import type { ReorderReport } from "../src/core/types.js";
 
 const REPORT: ReorderReport = {
@@ -141,6 +144,50 @@ describe("createClaudeSummarizer — error handling", () => {
     );
     const summarizer = createClaudeSummarizer({ apiKey: "sk-ant-test", fetchImpl });
     await expect(summarizer.summarize(REPORT)).rejects.toThrow(/text block/);
+  });
+
+  const respondWith = (stopReason: string, text: string): Response =>
+    new Response(
+      JSON.stringify({
+        id: "msg_x",
+        type: "message",
+        role: "assistant",
+        model: "claude-opus-5",
+        stop_reason: stopReason,
+        stop_sequence: null,
+        content: [{ type: "text", text }],
+        usage: { input_tokens: 10, output_tokens: 600 },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+
+  it.each([
+    ["max_tokens", "Main Store needs a Coca-"],
+    ["refusal", "I cannot"],
+    ["end_turn", "   "],
+  ])("rejects a %s response instead of mailing %j", async (stopReason, text) => {
+    const fetchImpl = vi.fn().mockResolvedValue(respondWith(stopReason, text));
+    const summarizer = createClaudeSummarizer({ apiKey: "sk-ant-test", fetchImpl });
+    await expect(summarizer.summarize(REPORT)).rejects.toThrow(/summary/);
+  });
+
+  it("does not retry, so an outage cannot hold back the send", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValue(new Response("{}", { status: 529, headers: { "retry-after": "3600" } }));
+    const summarizer = createClaudeSummarizer({ apiKey: "sk-ant-test", fetchImpl });
+    await expect(summarizer.summarize(REPORT)).rejects.toThrow();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("the lazy variant fails at summarize time, not at creation, when the key is missing", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    try {
+      const summarizer = createLazyClaudeSummarizer();
+      await expect(summarizer.summarize(REPORT)).rejects.toThrow(/ANTHROPIC_API_KEY/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   describe("missing ANTHROPIC_API_KEY", () => {

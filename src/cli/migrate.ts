@@ -27,6 +27,7 @@ import {
   applyMigrationsToDatabaseUrl,
   checkPendingMigrationsForDatabaseUrl,
 } from "../adapters/migratePg.js";
+import { describeError } from "../core/describeError.js";
 
 /** Extracts only host[:port]/dbname from DATABASE_URL, without credentials — so the raw value
  * never reaches the logs. Even if parsing itself fails (a malformed value) it does not throw
@@ -49,10 +50,13 @@ export async function main(argv: readonly string[] = process.argv): Promise<void
   }
 
   const target = describeTarget(databaseUrl);
+  const failed = (err: unknown): never => {
+    throw new Error(`Migration against ${target} failed: ${describeError(err)}`, { cause: err });
+  };
   const confirm = argv.includes("--confirm");
 
   if (!confirm) {
-    const { pending } = await checkPendingMigrationsForDatabaseUrl(databaseUrl);
+    const { pending } = await checkPendingMigrationsForDatabaseUrl(databaseUrl).catch(failed);
     if (pending.length === 0) {
       console.log(`[dry-run] target: ${target} — no pending migrations. Nothing to run.`);
       return;
@@ -66,7 +70,7 @@ export async function main(argv: readonly string[] = process.argv): Promise<void
   }
 
   console.log(`target: ${target} — applying migrations...`);
-  const result = await applyMigrationsToDatabaseUrl(databaseUrl);
+  const result = await applyMigrationsToDatabaseUrl(databaseUrl).catch(failed);
   console.log(
     `Migrations complete — applied ${result.applied.length} (${result.applied.join(", ") || "none"}), ` +
       `skipped ${result.skipped.length}`,

@@ -29,6 +29,7 @@
  */
 import { PGlite } from "@electric-sql/pglite";
 import { Pool } from "pg";
+import { describeError } from "../core/describeError.js";
 import type { Warehouse } from "../core/types.js";
 import { acquireFileLock, type FileLock } from "./fileLock.js";
 import {
@@ -167,7 +168,9 @@ export async function createWarehouseFromEnv(
   const databaseUrl = env["DATABASE_URL"];
   if (databaseUrl) return createNetworkWarehouse(databaseUrl);
 
-  const dataDir = opts.dataDir ?? env["RETAIL_MCP_DATA_DIR"] ?? DEFAULT_EMBEDDED_DATA_DIR;
+  // `||`, not `??`: `.env.example` ships `RETAIL_MCP_DATA_DIR=`, and PGlite opens an empty path as
+  // an in-memory database that loses everything on exit.
+  const dataDir = opts.dataDir || env["RETAIL_MCP_DATA_DIR"]?.trim() || DEFAULT_EMBEDDED_DATA_DIR;
   return createEmbeddedWarehouse(dataDir);
 }
 
@@ -197,9 +200,18 @@ export async function ensureNetworkMigrationsApplied(handle: WarehouseHandle): P
   if (handle.kind !== "pg") return;
 
   const migrations = await loadMigrations();
-  const { pending } = await withSession(handle.connectionProvider, (session) =>
-    checkPendingMigrations(queryOnlyExecutorFromSession(session), migrations),
-  );
+  let pending: string[];
+  try {
+    ({ pending } = await withSession(handle.connectionProvider, (session) =>
+      checkPendingMigrations(queryOnlyExecutorFromSession(session), migrations),
+    ));
+  } catch (err) {
+    throw new Error(
+      `Could not check the database that DATABASE_URL points to: ${describeError(err)}. ` +
+        "Check that the server is running and reachable and that the connection string is correct.",
+      { cause: err },
+    );
+  }
   if (pending.length === 0) return;
 
   throw new Error(
