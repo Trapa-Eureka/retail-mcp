@@ -15,6 +15,7 @@ import {
   ensureNetworkMigrationsApplied,
   type WarehouseHandle,
 } from "../src/adapters/warehouseFactory.js";
+import { createEmptyTestDb } from "../src/mocks/pglite.js";
 
 describe("createWarehouseFromEnv", () => {
   let dir: string;
@@ -149,7 +150,7 @@ describe("ensureNetworkMigrationsApplied (second adversarial review SR2-REL-001)
   }
 
   it("does nothing when kind is pglite, regardless of schema state (the embedded path is already auto-migrated)", async () => {
-    const db = new PGlite(); // Completely empty state, deliberately without applying migrations.
+    const db = createEmptyTestDb(); // Completely empty state, deliberately without applying migrations.
     const connectionProvider = createPgliteConnectionProvider(db);
     const handle: WarehouseHandle = {
       warehouse: createPgWarehouse(connectionProvider),
@@ -162,7 +163,7 @@ describe("ensureNetworkMigrationsApplied (second adversarial review SR2-REL-001)
   });
 
   it("throws an error pointing to retail-mcp-migrate when kind is pg and the schema is completely empty (all migrations pending)", async () => {
-    const handle = fakeNetworkHandle(new PGlite());
+    const handle = fakeNetworkHandle(createEmptyTestDb());
 
     await expect(ensureNetworkMigrationsApplied(handle)).rejects.toThrow(
       /retail-mcp-migrate.*--confirm/s,
@@ -170,7 +171,7 @@ describe("ensureNetworkMigrationsApplied (second adversarial review SR2-REL-001)
   });
 
   it("passes when kind is pg and all migrations are already applied", async () => {
-    const db = new PGlite();
+    const db = createEmptyTestDb();
     const migrations = await loadMigrations();
     await runMigrations(createPgliteExecutor(db), migrations);
     const handle = fakeNetworkHandle(db);
@@ -179,7 +180,7 @@ describe("ensureNetworkMigrationsApplied (second adversarial review SR2-REL-001)
   });
 
   it("lists the pending ids precisely when kind is pg and only some are applied", async () => {
-    const db = new PGlite();
+    const db = createEmptyTestDb();
     const migrations = await loadMigrations();
     const firstOnly = migrations.slice(0, 1);
     await runMigrations(createPgliteExecutor(db), firstOnly);

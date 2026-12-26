@@ -13,7 +13,7 @@ Purpose: let the agent verify deterministically and locally, without live cloud 
 | Component | Description |
 |---|---|
 | `FixtureLoyverseClient` | Replays `fixtures/loyverse/*.json` (stores/items/receipts/inventory — the shape of real API responses). Reproduces pagination and cursors |
-| PGlite helper | Applies `migrations/*.sql` to a fresh instance per test → guarantees the same schema as production |
+| PGlite helper | Applies `migrations/*.sql` once per test file and loads that dump into a fresh instance per call → guarantees the same schema as production. `tests/setup.ts` closes every instance after each test, so create them in a test or `beforeEach`, never in `beforeAll`. Migration tests that need a schema-less database use `createEmptyTestDb()` instead of `new PGlite()` so it is closed too |
 | `MockNotificationProvider` | Records sends + injects failures via `failFor` (same pattern as sheet_mcp) |
 | `MockSummarizer` | Returns a fixed string / reproduces LLM failure with `fail: true` |
 | `FixedClock` | Fixed reference date (e.g. 2026-09-01T00:00Z) |
