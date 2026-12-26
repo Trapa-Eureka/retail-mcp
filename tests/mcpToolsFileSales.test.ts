@@ -116,6 +116,14 @@ describe("on-demand reports over inventory-file sales", () => {
     });
   });
 
+  it("honors a default threshold of 0 (strict less-than like the scan email, so nothing is below)", async () => {
+    await scan("A,Cola,COLA,0,,,,\nA,Tea,TEA,1,,,,\n");
+    const rows = (await inventoryStatusTool({ ...deps, defaultLowStockThreshold: 0 }, {})).rows;
+    const by = (v: string) => rows.find((r) => r.variant_id === v);
+    expect(by("COLA")).toMatchObject({ low_stock_threshold: 0, below_threshold: false });
+    expect(by("TEA")).toMatchObject({ low_stock_threshold: 0, below_threshold: false });
+  });
+
   it("prefers the per-item low_stock_threshold override and treats stock equal to it as not below", async () => {
     await writeFile(
       path.join(root, "watch", "inventory.csv"),
