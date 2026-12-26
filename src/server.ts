@@ -69,12 +69,13 @@ function parsePositiveNumber(
   envVarName: string,
   raw: string | undefined,
   fallback: number,
+  allowZero = false,
 ): number {
   if (raw === undefined || raw === "") return fallback;
   const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) {
+  if (!Number.isFinite(n) || n < 0 || (n === 0 && !allowZero)) {
     throw new Error(
-      `${envVarName} has an invalid value: "${raw}". Set a number greater than 0 or remove it from .env.`,
+      `${envVarName} has an invalid value: "${raw}". Set a number ${allowZero ? "of 0 or more" : "greater than 0"} or remove it from .env.`,
     );
   }
   return n;
@@ -104,6 +105,7 @@ export function resolveServerConfig(env: NodeJS.ProcessEnv = process.env): Serve
     "CSV_DEFAULT_LOW_STOCK_THRESHOLD",
     env["CSV_DEFAULT_LOW_STOCK_THRESHOLD"],
     DEFAULT_LOW_STOCK_THRESHOLD,
+    true, // onboarding and folderScan accept 0 (= alert only at zero stock)
   );
   const syncToolEnabled = env["SYNC_TOOL_ENABLED"] === "true";
   if (syncToolEnabled && !env["DATABASE_URL"]) {
