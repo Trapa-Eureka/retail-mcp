@@ -328,3 +328,109 @@ describe("mapRowsToDomain — nullable field clear contract (006 DATA-005, TASKS
     expect(() => mapRowsToDomain(rows, NOW)).toThrow(/empty \(explicitly cleared\)/);
   });
 });
+
+describe("parseInventoryFile — spreadsheet export quirks", () => {
+  const HEADER = [
+    "store",
+    "product",
+    "sku",
+    "stock_qty",
+    "sales_qty",
+    "period_start",
+    "period_end",
+  ];
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "retail-mcp-quirks-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function xlsx(rows: ExcelJS.CellValue[][], date1904 = false): Promise<string> {
+    const workbook = new ExcelJS.Workbook();
+    workbook.properties.date1904 = date1904;
+    const sheet = workbook.addWorksheet("Inventory");
+    sheet.addRow(HEADER);
+    for (const row of rows) sheet.addRow(row);
+    const file = join(dir, "inventory.xlsx");
+    await workbook.xlsx.writeFile(file);
+    return file;
+  }
+
+  async function csv(lines: string[]): Promise<string> {
+    const file = join(dir, "inventory.csv");
+    await writeFile(file, [HEADER.join(","), ...lines].join("\n"), "utf8");
+    return file;
+  }
+
+  it("reads a formula whose result is 0 as 0, not as a missing value", async () => {
+    const file = await xlsx([
+      ["S", "Cola", "1", { formula: "5-5", result: 0 }],
+      ["S", "Water", "2", { formula: "1+1", result: 2 }],
+    ]);
+    const result = await parseInventoryFile(file, NOW);
+    expect(result.inventory.map((r) => r.inStock)).toEqual(["0", "2"]);
+  });
+
+  it("skips XLSX rows that hold only pre-filled formulas yielding 0 or empty text", async () => {
+    const file = await xlsx([
+      ["S", "Cola", "1", 3],
+      [null, null, null, { formula: "A9", result: 0 }, { formula: '""', result: "" }],
+    ]);
+    const result = await parseInventoryFile(file, NOW);
+    expect(result.inventory).toHaveLength(1);
+  });
+
+  it.each<[string, ExcelJS.CellValue]>([
+    ["a formula error", { formula: "NA()", result: { error: "#N/A" } }],
+    ["an error value", { error: "#REF!" }],
+  ])("rejects %s in a text column instead of storing it as a name", async (_label, cell) => {
+    const file = await xlsx([["S", cell, "1", 3]]);
+    await expect(parseInventoryFile(file, NOW)).rejects.toThrow(/row 2 .*product/);
+  });
+
+  it("still reads a dotted date such as 2026.09.01", async () => {
+    const file = await csv(["S,Cola,1,3,30,2026.09.01,2026.09.30"]);
+    expect((await parseInventoryFile(file, NOW)).salesPeriodAgg).toHaveLength(1);
+  });
+
+  it("skips CSV rows that are only commas and keeps the file's row numbers in errors", async () => {
+    const good = await csv(["S,Cola,1,3,,,", ",,,,,,", ",,,,,,"]);
+    expect((await parseInventoryFile(good, NOW)).inventory).toHaveLength(1);
+
+    const bad = await csv([",,,,,,", "S,Cola,1,abc,,,"]);
+    await expect(parseInventoryFile(bad, NOW)).rejects.toThrow(/row 3 /);
+
+    const empty = await csv([",,,,,,"]);
+    await expect(parseInventoryFile(empty, NOW)).rejects.toThrow(/no data rows/);
+  });
+
+  it.each([
+    ["1900", false, 46023, 46053],
+    ["1904", true, 46023 - 1462, 46053 - 1462],
+  ])(
+    "reads unformatted XLSX date cells as Excel serial numbers (%s date system)",
+    async (_label, date1904, start, end) => {
+      const file = await xlsx([["S", "Cola", "1", 3, 30, start, end]], date1904);
+      const [sales] = (await parseInventoryFile(file, NOW)).salesPeriodAgg;
+      expect(sales?.periodStart).toEqual(new Date("2026-01-01"));
+      expect(sales?.periodEnd).toEqual(new Date("2026-01-31"));
+    },
+  );
+
+  it("rejects a number that cannot be a date instead of reading it as 1970", async () => {
+    const file = await xlsx([["S", "Cola", "1", 3, 30, 20260901, 20260930]]);
+    await expect(parseInventoryFile(file, NOW)).rejects.toThrow(/period_start/);
+  });
+
+  it.each([
+    ["1", "2"],
+    ["46023", "46053"],
+    ["1999-01-01", "1999-02-01"],
+  ])("rejects the CSV period %s to %s", async (start, end) => {
+    const file = await csv([`S,Cola,1,3,30,${start},${end}`]);
+    await expect(parseInventoryFile(file, NOW)).rejects.toThrow(/period_start/);
+  });
+});

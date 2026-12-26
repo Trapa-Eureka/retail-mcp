@@ -764,3 +764,55 @@ describe("applyPackRounding — wraps computeReorderMetrics results by joining t
     expect(rounded[0]?.packCount).toBeNull();
   });
 });
+
+describe("':' in store ids and SKUs", () => {
+  const sales: SalesAgg[] = [
+    { storeId: "S:1", variantId: "C:1", name: "Cola", category: null, soldQtyRaw: "560" },
+  ];
+  const stock: StockRow[] = [
+    {
+      storeId: "S:1",
+      variantId: "C:1",
+      name: "Cola",
+      inStockRaw: "10",
+      updatedAt: new Date("2026-08-29T00:00:00Z"),
+    },
+  ];
+  const ids = { storeId: "S:1", variantId: "C:1" };
+
+  it("computeSellThrough keeps both ids whole", () => {
+    expect(computeSellThrough(sales, stock)).toMatchObject([ids]);
+  });
+
+  it("computeReorderMetrics keeps both ids whole, so pack_size is found", () => {
+    const rows = computeReorderMetrics(sales, stock);
+    expect(rows).toMatchObject([ids]);
+    const [rounded] = applyPackRounding(rows, [
+      { itemId: "C:1", variantId: "C:1", sku: "C:1", name: "Cola", category: null, packSize: "24" },
+    ]);
+    expect(rounded).toMatchObject({ packSize: 24, packCount: 18, finalOrderQty: 432 });
+  });
+
+  it("computeStockReconciliation keeps both ids whole", () => {
+    const rows = computeStockReconciliation(
+      [{ ...ids, inStock: "10", updatedAt: new Date("2026-08-29T00:00:00Z") }],
+      [{ ...ids, receivedQtyRaw: "30" }],
+      sales,
+    );
+    expect(rows).toMatchObject([{ ...ids, receivedQtyRaw: 30, actualStock: 10 }]);
+  });
+
+  it("does not merge two different (store, SKU) pairs that look alike when joined with ':'", () => {
+    const rows = computeSellThrough(
+      [
+        { storeId: "A:B", variantId: "C", name: "x", category: null, soldQtyRaw: "1" },
+        { storeId: "A", variantId: "B:C", name: "y", category: null, soldQtyRaw: "2" },
+      ],
+      [],
+    );
+    expect(rows.map((r) => [r.storeId, r.variantId, r.soldQty])).toEqual([
+      ["A:B", "C", 1],
+      ["A", "B:C", 2],
+    ]);
+  });
+});

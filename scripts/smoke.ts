@@ -13,6 +13,7 @@
  * only the query tools.
  */
 import { Pool } from "pg";
+import { runCli } from "../src/adapters/loadEnvFile.js";
 import { createClaudeSummarizer } from "../src/adapters/claudeSummarizer.js";
 import { createLoyverseClientFromEnv } from "../src/adapters/loyverseClient.js";
 import { createPgConnectionProvider, createPgWarehouse } from "../src/adapters/pgWarehouse.js";
@@ -117,7 +118,7 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err: unknown) => {
+runCli(main).catch((err: unknown) => {
   console.error(err instanceof Error ? err.message : err);
   process.exitCode = 1;
 });

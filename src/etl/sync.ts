@@ -169,7 +169,7 @@ async function syncReceipts(deps: SyncDeps): Promise<ResourceSyncResult> {
               variantId: li.variant_id,
               qty: String(sign * li.quantity),
               gross: String(sign * li.gross_total_money),
-              discount: String(li.total_discount),
+              discount: String(sign * li.total_discount),
               soldAt: new Date(receipt.receipt_date),
             });
           });

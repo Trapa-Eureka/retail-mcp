@@ -187,6 +187,16 @@ export function calendarWindow(clock: Clock, windowDays: number, timeZone: strin
   return { periodStart, periodEnd, timeZone };
 }
 
+// ── (store, SKU) join key ────────────────────────────────────────────────
+
+/**
+ * Join key for a (store, SKU) pair. Both ids come from user files and may contain any character, so
+ * the key is never split back into ids and two different pairs can never produce the same key.
+ */
+export function storeSkuKey(storeId: string, variantId: string): string {
+  return JSON.stringify([storeId, variantId]);
+}
+
 // ── Array pipelines: (SalesAgg[], StockRow[], opts) → *Row[] ─────────────
 // DESIGN §3: "all pure functions: (rows: SalesAgg[], stock: StockRow[], opts) → MetricRow[]".
 // sell_through and stockout_risk/reorder_suggestions use different sales periods (the SalesAgg query
@@ -219,8 +229,8 @@ export interface SellThroughRow {
  * to actually appear).
  */
 export function computeSellThrough(salesAgg: SalesAgg[], stock: StockRow[]): SellThroughRow[] {
-  const salesByKey = new Map(salesAgg.map((a) => [`${a.storeId}:${a.variantId}`, a]));
-  const stockByKey = new Map(stock.map((s) => [`${s.storeId}:${s.variantId}`, s]));
+  const salesByKey = new Map(salesAgg.map((a) => [storeSkuKey(a.storeId, a.variantId), a]));
+  const stockByKey = new Map(stock.map((s) => [storeSkuKey(s.storeId, s.variantId), s]));
   const keys = new Set<string>([...salesByKey.keys(), ...stockByKey.keys()]);
 
   const rows: SellThroughRow[] = [];
@@ -246,7 +256,8 @@ export function computeSellThrough(salesAgg: SalesAgg[], stock: StockRow[]): Sel
       warnings.push("No current stock data — treated as 0.");
     }
 
-    const [storeId, variantId] = key.split(":") as [string, string];
+    // Every key comes from one of the two maps, so at least one side exists.
+    const { storeId, variantId } = (agg ?? stockRow)!;
     rows.push({
       storeId,
       variantId,
@@ -313,16 +324,14 @@ export function computeReorderMetrics(
   const safetyDays = opts.safetyDays ?? DEFAULT_SAFETY_DAYS;
   const targetCoverDays = opts.targetCoverDays ?? DEFAULT_TARGET_COVER_DAYS;
 
-  const salesByKey = new Map(salesAgg.map((a) => [`${a.storeId}:${a.variantId}`, a]));
-  const keys = new Set<string>([
-    ...salesAgg.map((a) => `${a.storeId}:${a.variantId}`),
-    ...stock.map((s) => `${s.storeId}:${s.variantId}`),
-  ]);
+  const salesByKey = new Map(salesAgg.map((a) => [storeSkuKey(a.storeId, a.variantId), a]));
+  const stockByKey = new Map(stock.map((s) => [storeSkuKey(s.storeId, s.variantId), s]));
+  const keys = new Set<string>([...salesByKey.keys(), ...stockByKey.keys()]);
 
   const rows: ReorderMetricRow[] = [];
   for (const key of keys) {
     const agg = salesByKey.get(key);
-    const stockRow = stock.find((s) => `${s.storeId}:${s.variantId}` === key);
+    const stockRow = stockByKey.get(key);
     const warnings: string[] = [];
 
     const soldQtyRaw = agg ? parseNumeric(agg.soldQtyRaw, "soldQtyRaw") : 0;
@@ -344,7 +353,7 @@ export function computeReorderMetrics(
 
     const avgDaily = avgDailySales(soldQty, windowDays);
     const cover = daysOfCover(inStock, avgDaily);
-    const [storeId, variantId] = key.split(":") as [string, string];
+    const { storeId, variantId } = (agg ?? stockRow)!;
 
     rows.push({
       storeId,
@@ -436,10 +445,6 @@ export interface CsvThresholdMetricRow {
 
 export type CsvMetricRow = CsvHistoryMetricRow | CsvThresholdMetricRow;
 
-function csvKey(storeId: string, variantId: string): string {
-  return `${storeId}:${variantId}`;
-}
-
 /**
  * Takes one inventory scan of the CSV/Excel channel (inventory/salesPeriodAgg/products of the T16
  * `ParsedCsvExcelFile`) and computes metrics, branching on whether sales history exists (SPEC §12
@@ -452,8 +457,8 @@ export function computeCsvReorderMetrics(
   opts: CsvMetricsOptions,
 ): CsvMetricRow[] {
   const productByVariant = new Map(products.map((p) => [p.variantId, p]));
-  const stockByKey = new Map(inventory.map((r) => [csvKey(r.storeId, r.variantId), r]));
-  const salesByKey = new Map(salesPeriodAgg.map((s) => [csvKey(s.storeId, s.variantId), s]));
+  const stockByKey = new Map(inventory.map((r) => [storeSkuKey(r.storeId, r.variantId), r]));
+  const salesByKey = new Map(salesPeriodAgg.map((s) => [storeSkuKey(s.storeId, s.variantId), s]));
 
   // Group by the actual period length (days) — a file may mix different period lengths.
   const groupsByWindowDays = new Map<number, SalesPeriodAggRow[]>();
@@ -478,7 +483,7 @@ export function computeCsvReorderMetrics(
     });
     const stockRows: StockRow[] = [];
     for (const s of group) {
-      const inv = stockByKey.get(csvKey(s.storeId, s.variantId));
+      const inv = stockByKey.get(storeSkuKey(s.storeId, s.variantId));
       if (!inv) continue;
       const p = productByVariant.get(s.variantId);
       stockRows.push({
@@ -501,7 +506,7 @@ export function computeCsvReorderMetrics(
 
   const noHistoryRows: CsvThresholdMetricRow[] = [];
   for (const inv of inventory) {
-    if (salesByKey.has(csvKey(inv.storeId, inv.variantId))) continue; // handled on the history side.
+    if (salesByKey.has(storeSkuKey(inv.storeId, inv.variantId))) continue; // handled on the history side.
     const p = productByVariant.get(inv.variantId);
     const warnings: string[] = [];
 
@@ -629,9 +634,9 @@ export function computeStockReconciliation(
   opts: StockReconciliationOptions = {},
 ): StockReconciliationRow[] {
   const openingStockByKey = opts.openingStock ?? {};
-  const stockByKey = new Map(inventory.map((r) => [`${r.storeId}:${r.variantId}`, r]));
-  const purchasesByKey = new Map(purchases.map((p) => [`${p.storeId}:${p.variantId}`, p]));
-  const salesByKey = new Map(sales.map((s) => [`${s.storeId}:${s.variantId}`, s]));
+  const stockByKey = new Map(inventory.map((r) => [storeSkuKey(r.storeId, r.variantId), r]));
+  const purchasesByKey = new Map(purchases.map((p) => [storeSkuKey(p.storeId, p.variantId), p]));
+  const salesByKey = new Map(sales.map((s) => [storeSkuKey(s.storeId, s.variantId), s]));
   const keys = new Set<string>([
     ...stockByKey.keys(),
     ...purchasesByKey.keys(),
@@ -640,14 +645,16 @@ export function computeStockReconciliation(
 
   const rows: StockReconciliationRow[] = [];
   for (const key of keys) {
-    const [storeId, variantId] = key.split(":") as [string, string];
     const stockRow = stockByKey.get(key);
     const purchaseAgg = purchasesByKey.get(key);
     const salesAgg = salesByKey.get(key);
+    const { storeId, variantId } = (stockRow ?? purchaseAgg ?? salesAgg)!;
+    // openingStock is the caller-facing option and keeps its documented `store:sku` key format.
+    const openingStockKey = `${storeId}:${variantId}`;
     const warnings: string[] = [];
     const insufficientDataReasons: string[] = [];
 
-    const openingStockKnown = key in openingStockByKey;
+    const openingStockKnown = openingStockKey in openingStockByKey;
     if (!openingStockKnown) {
       insufficientDataReasons.push(
         "No opening stock count was provided, so 0 was assumed — if that assumption is wrong, the discrepancy differs from reality.",
@@ -660,7 +667,7 @@ export function computeStockReconciliation(
     }
     const insufficientData = insufficientDataReasons.length > 0;
 
-    const openingStock = openingStockByKey[key] ?? 0;
+    const openingStock = openingStockByKey[openingStockKey] ?? 0;
 
     const receivedQtyRaw = purchaseAgg
       ? parseNumeric(purchaseAgg.receivedQtyRaw, "receivedQtyRaw")

@@ -72,7 +72,13 @@ export interface ParsedCsvExcelFile {
  * shared by CSV/XLSX) and group them into domain rows. Pure function — no file IO (testable).
  */
 export function mapRowsToDomain(rawRows: unknown[], now: Date): ParsedCsvExcelFile {
-  if (rawRows.length === 0) {
+  // Spreadsheet CSV exports often end in rows of bare commas. They are skipped, but keep counting
+  // towards the row numbers used in error messages.
+  // +2: 0-based index to 1-based, plus the header row.
+  const filled = rawRows
+    .map((raw, i) => ({ raw, rowNo: i + 2 }))
+    .filter(({ raw }) => !isBlankRow(raw));
+  if (filled.length === 0) {
     throw new Error(
       "The file has no data rows — check that it is not just a header with empty content.",
     );
@@ -80,12 +86,11 @@ export function mapRowsToDomain(rawRows: unknown[], now: Date): ParsedCsvExcelFi
 
   const parseErrors: string[] = [];
   const rows: CsvRow[] = [];
-  rawRows.forEach((raw, i) => {
+  filled.forEach(({ raw, rowNo }) => {
     try {
       rows.push(parseCsvRow(raw));
     } catch (err) {
-      // +2: turn the 0-based index into 1-based, then shift one more for the header row so it matches the actual row number in the file.
-      parseErrors.push(`row ${i + 2} — ${err instanceof Error ? err.message : String(err)}`);
+      parseErrors.push(`row ${rowNo} — ${err instanceof Error ? err.message : String(err)}`);
     }
   });
   if (parseErrors.length > 0) {
@@ -119,7 +124,7 @@ export function mapRowsToDomain(rawRows: unknown[], now: Date): ParsedCsvExcelFi
   }
 
   rows.forEach((row, i) => {
-    const rowNo = i + 2;
+    const { raw, rowNo } = filled[i]!;
     const storeId = row.store;
     const variantId = row.sku;
     const key = `${storeId} ${variantId}`;
@@ -142,7 +147,6 @@ export function mapRowsToDomain(rawRows: unknown[], now: Date): ParsedCsvExcelFi
     // the cell is empty (value ""), and for XLSX `parseExcelFile` pre-seeds every column in
     // the header as undefined before overwriting with actual cell values, giving it the same
     // property — both parsers are aligned so that "key missing entirely = column not in file".
-    const raw = rawRows[i];
     const rawHasThresholdColumn =
       typeof raw === "object" && raw !== null && "low_stock_threshold" in raw;
     const rawHasPackSizeColumn = typeof raw === "object" && raw !== null && "pack_size" in raw;
@@ -217,6 +221,14 @@ export function mapRowsToDomain(rawRows: unknown[], now: Date): ParsedCsvExcelFi
   return { stores: Array.from(storeById.values()), products, inventory, salesPeriodAgg };
 }
 
+function isBlankRow(raw: unknown): boolean {
+  return (
+    typeof raw === "object" &&
+    raw !== null &&
+    Object.values(raw).every((v) => v === undefined || v === null || String(v).trim() === "")
+  );
+}
+
 // ── File reading (CSV/XLSX) ─────────────────────────────────────────────────
 
 /** Check the file size before parsing (SEC-003, TASKS T32) — the content is loaded into memory
@@ -258,17 +270,21 @@ function cellPlainText(cell: ExcelJS.Cell): string {
 /** Normalize an Excel cell value to string/number/Date (including formatted text, formula
  * results and rich text). */
 function cellPlainValue(cell: ExcelJS.Cell): unknown {
-  const v = cell.value;
+  // `cell.value` of a formula drops a falsy result (a computed stock of 0); `cell.result` keeps it.
+  const v: unknown =
+    cell.type === ExcelJS.ValueType.Formula && cell.result !== undefined ? cell.result : cell.value;
   if (v === null || v === undefined) return undefined;
   if (v instanceof Date) return v;
   if (typeof v === "number" || typeof v === "string") return v;
   if (typeof v === "object") {
-    if ("result" in v && v.result !== undefined) return (v as { result: unknown }).result;
+    // #N/A, #REF! etc.: hand the object on so that row validation rejects it.
+    if ("error" in v) return v;
+    if ("result" in v && v.result !== undefined) return v.result;
     if ("richText" in v) {
       const richText = v.richText as { text: string }[];
       return richText.map((r) => r.text).join("");
     }
-    if ("text" in v) return (v as { text: unknown }).text;
+    if ("text" in v) return v.text;
   }
   return cellPlainText(cell);
 }
@@ -284,6 +300,26 @@ const XLSX_TEXT_COLUMNS = new Set(["store", "product", "sku"]);
 function numberCellAsText(value: number, numFmt: string | undefined): string {
   const text = String(value);
   return numFmt !== undefined && /^0+$/.test(numFmt) ? text.padStart(numFmt.length, "0") : text;
+}
+
+const XLSX_DATE_COLUMNS = new Set(["period_start", "period_end"]);
+
+/** An Excel serial day number (a date cell that lost its date format) as a UTC date. */
+function excelSerialToDate(serial: number, date1904: boolean): Date {
+  const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+  return new Date(epoch + serial * 24 * 60 * 60 * 1000);
+}
+
+function xlsxColumnValue(
+  header: string,
+  value: unknown,
+  numFmt: string | undefined,
+  date1904: boolean,
+): unknown {
+  if (typeof value !== "number") return value;
+  if (XLSX_TEXT_COLUMNS.has(header)) return numberCellAsText(value, numFmt);
+  if (XLSX_DATE_COLUMNS.has(header)) return excelSerialToDate(value, date1904);
+  return value;
 }
 
 /**
@@ -351,11 +387,10 @@ async function parseExcelFile(filePath: string, now: Date): Promise<ParsedCsvExc
       if (typeof value === "string") {
         assertCellLengthWithinLimit(value, `${filePath} row ${rowNumber} column ${header}`);
       }
-      if (value !== undefined && value !== "") hasAnyValue = true;
-      obj[header] =
-        typeof value === "number" && XLSX_TEXT_COLUMNS.has(header)
-          ? numberCellAsText(value, cell.numFmt)
-          : value;
+      // Formulas pre-filled down empty rows yield 0 or "" — that alone does not make a data row.
+      const emptyFormula = cell.type === ExcelJS.ValueType.Formula && value === 0;
+      if (value !== undefined && value !== "" && !emptyFormula) hasAnyValue = true;
+      obj[header] = xlsxColumnValue(header, value, cell.numFmt, workbook.properties.date1904);
     });
     if (hasAnyValue) {
       assertRowCountWithinLimit(rawRows.length + 1, filePath);
