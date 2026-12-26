@@ -8,6 +8,7 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 
 ### Fixed
 
+- Where macOS hides the network address from a process, every Mac reports the same one, so a lock held by another computer on a shared folder could be taken over although the hostnames differed. The hostname now decides there. So on a macOS virtual machine that hides the address, or for a lock left by an earlier version, a crash lock needs deleting by hand if the hostname has changed since.
 - After a Wi-Fi or VPN change, the lock left by a crashed process was taken for another computer's and had to be deleted by hand. Locks now also record a hashed machine identifier. It works on a physical Mac whatever the network, and on Linux until the next reboot as long as the hostname stays the same; Windows and macOS virtual machines behave as before. A lock left by an earlier version still needs deleting by hand in that situation.
 - Two processes could open the same embedded database, silently losing writes: when `RETAIL_MCP_DATA_DIR` was spelled differently (trailing slash, symlink), when their locale or time zone differed (for example cron and a terminal), or when both reclaimed a crashed process's lock at once. **Stop all running retail-mcp processes when upgrading.**
 - A blank `RETAIL_MCP_DATA_DIR=` (as in `.env.example`) opened an in-memory database, so nothing was kept. It now means the default directory.

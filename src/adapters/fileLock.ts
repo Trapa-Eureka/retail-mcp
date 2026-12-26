@@ -19,6 +19,8 @@ import { defaultGetHostId } from "./hostId.js";
 const CONTENTION_DELAY_MS = 50;
 /** Reads of a lock file that does not parse before it is reported as corrupted. */
 const READ_ATTEMPTS = 3;
+/** macOS can return this instead of the real MAC address, to every process on every Mac alike. */
+const MASKED_MAC = "02:00:00:00:00:00";
 
 export interface FileLock {
   /** Verifies the lock is held by this process, then deletes the lock file. Ignored if another process owns it. */
@@ -374,9 +376,11 @@ export async function acquireFileLock(
     // the same machine before any of the above is consulted.
     const sameHostId = hostId !== undefined && holder.hostId === hostId;
     const holderMachineId = typeof holder.machineId === "string" ? holder.machineId : undefined;
+    // Two masked addresses are equal on any two Macs, so that equality says nothing.
+    const bothMasked = holderMachineId === MASKED_MAC && machineId === MASKED_MAC;
     const crossHost =
       !sameHostId &&
-      (holderMachineId !== undefined && machineId !== undefined
+      (holderMachineId !== undefined && machineId !== undefined && !bothMasked
         ? holderMachineId !== machineId
         : holder.hostname !== hostname);
     if (crossHost) {
