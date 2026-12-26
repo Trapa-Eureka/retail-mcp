@@ -116,6 +116,23 @@ describe("on-demand reports over inventory-file sales", () => {
     });
   });
 
+  it("prefers the per-item low_stock_threshold override and treats stock equal to it as not below", async () => {
+    await writeFile(
+      path.join(root, "watch", "inventory.csv"),
+      "store,product,sku,stock_qty,low_stock_threshold\nA,Cola,COLA,7,8\nA,Tea,TEA,8,8\nA,Gum,GUM,0,\n",
+    );
+    await runFolderScan(
+      { warehouse, clock, notificationProvider: createMockNotificationProvider() },
+      { watchDir: path.join(root, "watch"), snapshotDir: path.join(root, "snapshot") },
+    );
+
+    const rows = (await inventoryStatusTool(deps, {})).rows;
+    const by = (v: string) => rows.find((r) => r.variant_id === v);
+    expect(by("COLA")).toMatchObject({ low_stock_threshold: 8, below_threshold: true });
+    expect(by("TEA")).toMatchObject({ low_stock_threshold: 8, below_threshold: false });
+    expect(by("GUM")).toMatchObject({ low_stock_threshold: 5, below_threshold: true });
+  });
+
   it("applies the store and category filters to file sales", async () => {
     await scan("A,Cola,COLA,5,7,2026-09-01,2026-09-08,\nB,Tea,TEA,5,7,2026-09-01,2026-09-08,\n");
 
