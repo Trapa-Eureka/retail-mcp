@@ -149,60 +149,77 @@ function optionalCurrencyCode() {
   );
 }
 
-export const csvRowSchema = z
-  .object({
-    store: requiredTrimmedString("store"),
-    product: requiredTrimmedString("product"),
-    sku: requiredTrimmedString("sku"),
-    stock_qty: requiredNonNegativeNumber("stock_qty"),
-    sales_qty: optionalNonNegativeNumber("sales_qty"),
-    period_start: yearFirstDate("period_start"),
-    period_end: yearFirstDate("period_end"),
-    unit_price: optionalNonNegativeNumber("unit_price"),
-    currency: optionalCurrencyCode(),
-    low_stock_threshold: optionalNonNegativeNumber("low_stock_threshold"),
-    // SPEC §14 "pack-unit rounding" — optional column. When absent the item is treated as one
-    // that can be bought individually (older templates without this column still parse —
-    // backward compatible).
-    pack_size: optionalPositiveNumber("pack_size"),
-  })
-  .superRefine((row, ctx) => {
-    const hasSales = row.sales_qty !== undefined;
-    const hasStart = row.period_start !== undefined;
-    const hasEnd = row.period_end !== undefined;
+/** Negative stock is a data-quality problem that the branch scan reports and computes as 0
+ * (SPEC §9), not a reason to reject the file. */
+function requiredStockNumber(label: string) {
+  return z.preprocess(
+    blankToUndefined,
+    z.coerce
+      .number({ error: `${label} must be a number.` })
+      .refine((n) => Number.isFinite(n), { message: `${label} must be a number.` }),
+  );
+}
 
-    if (hasSales && !(hasStart && hasEnd)) {
-      ctx.addIssue({
-        code: "custom",
-        message:
-          "If sales_qty is present, both period_start and period_end are required to compute average daily sales.",
-        path: ["period_start"],
-      });
-    }
-    if (!hasSales && (hasStart || hasEnd)) {
-      ctx.addIssue({
-        code: "custom",
-        message:
-          "A sales period is given but sales_qty is missing — fill in sales_qty or clear the period.",
-        path: ["sales_qty"],
-      });
-    }
-    if (hasStart && hasEnd && row.period_start! >= row.period_end!) {
-      ctx.addIssue({
-        code: "custom",
-        message: "period_start must be before period_end.",
-        path: ["period_end"],
-      });
-    }
-    if (row.unit_price !== undefined && row.currency === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        message:
-          "If unit_price is present, a currency code is also required (SPEC §9 — amounts are never handled without a currency).",
-        path: ["currency"],
-      });
-    }
-  });
+function buildRowSchema(stockQty: z.ZodType<number>) {
+  return z
+    .object({
+      store: requiredTrimmedString("store"),
+      product: requiredTrimmedString("product"),
+      sku: requiredTrimmedString("sku"),
+      stock_qty: stockQty,
+      sales_qty: optionalNonNegativeNumber("sales_qty"),
+      period_start: yearFirstDate("period_start"),
+      period_end: yearFirstDate("period_end"),
+      unit_price: optionalNonNegativeNumber("unit_price"),
+      currency: optionalCurrencyCode(),
+      low_stock_threshold: optionalNonNegativeNumber("low_stock_threshold"),
+      // SPEC §14 "pack-unit rounding" — optional column. When absent the item is treated as one
+      // that can be bought individually (older templates without this column still parse —
+      // backward compatible).
+      pack_size: optionalPositiveNumber("pack_size"),
+    })
+    .superRefine((row, ctx) => {
+      const hasSales = row.sales_qty !== undefined;
+      const hasStart = row.period_start !== undefined;
+      const hasEnd = row.period_end !== undefined;
+
+      if (hasSales && !(hasStart && hasEnd)) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "If sales_qty is present, both period_start and period_end are required to compute average daily sales.",
+          path: ["period_start"],
+        });
+      }
+      if (!hasSales && (hasStart || hasEnd)) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "A sales period is given but sales_qty is missing — fill in sales_qty or clear the period.",
+          path: ["sales_qty"],
+        });
+      }
+      if (hasStart && hasEnd && row.period_start! >= row.period_end!) {
+        ctx.addIssue({
+          code: "custom",
+          message: "period_start must be before period_end.",
+          path: ["period_end"],
+        });
+      }
+      if (row.unit_price !== undefined && row.currency === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "If unit_price is present, a currency code is also required (SPEC §9 — amounts are never handled without a currency).",
+          path: ["currency"],
+        });
+      }
+    });
+}
+
+/** The strict template (HQ consolidated mode): a negative `stock_qty` is an error. */
+export const csvRowSchema = buildRowSchema(requiredNonNegativeNumber("stock_qty"));
+const negativeStockRowSchema = buildRowSchema(requiredStockNumber("stock_qty"));
 
 export type CsvRow = z.infer<typeof csvRowSchema>;
 
@@ -210,8 +227,9 @@ export type CsvRow = z.infer<typeof csvRowSchema>;
  * Validate `raw` (a single row parsed per header). On failure, collect every cause and throw
  * a single error (CLAUDE.md "error messages give the cause and how to fix it").
  */
-export function parseCsvRow(raw: unknown): CsvRow {
-  const result = csvRowSchema.safeParse(raw);
+export function parseCsvRow(raw: unknown, opts: { allowNegativeStock?: boolean } = {}): CsvRow {
+  const schema = opts.allowNegativeStock ? negativeStockRowSchema : csvRowSchema;
+  const result = schema.safeParse(raw);
   if (!result.success) {
     const detail = result.error.issues
       .map((issue) => `${issue.path.join(".") || "(whole row)"}: ${issue.message}`)

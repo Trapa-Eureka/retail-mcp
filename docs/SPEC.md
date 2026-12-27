@@ -83,7 +83,7 @@ Because receipt (purchase) history is hard to obtain reliably from the Loyverse 
 - **Time basis**: Raw timestamps are stored in UTC. Calendar-day boundaries for "last N days" and report display are based on the business timezone (default `Asia/Manila`), and the configured value is shown in the report.
 - **Sales quantity**: Use net sales quantity combining sales and refunds, but feed the metric calculations `max(0, net sales qty)` so that periods where refunds exceed sales do not produce negative demand or negative reorder quantities. The raw net sales quantity is returned as a separate field so data anomalies are not hidden.
 - **Cancelled receipts**: Receipts with `cancelled_at` (transactions cancelled regardless of Loyverse `receipt_type`) are included in neither the sales nor the refund aggregates — they are incomplete transactions, so they are excluded entirely from sell-through, days of cover, and reorder quantity calculations (no impact on stockout risk etc.). This exclusion is performed in ETL (T7).
-- **Inventory exceptions**: Negative current stock is flagged as a data-quality warning and 0 is used in calculations. Sales lines whose item or store reference is missing fail the sync to prevent silent omissions.
+- **Inventory exceptions**: Negative current stock is flagged as a data-quality warning and 0 is used in calculations (for CSV/Excel branch scans the warning is also in the alert email, and is mailed even when nothing is low; HQ consolidated mode rejects a negative `stock_qty`, and branch snapshots write it as 0). Sales lines whose item or store reference is missing fail the sync to prevent silent omissions.
 - **Amounts and currency**: The v0.1 core metrics are quantity-based. When displaying revenue, the Loyverse currency code is returned alongside, and different currencies are never summed together.
 - **Data freshness**: Every query and report includes the timestamp of the last successful sync. If the allowed freshness threshold is exceeded, results are not hidden; a `stale` warning is attached.
 - **Nature of suggestions**: The reorder quantity is a purchase order draft, not automatic ordering. The report states explicitly that outstanding orders, supplier minimum order quantities, and pack sizes are not included in the v0.1 calculation.
@@ -135,7 +135,7 @@ Instead of "free mapping" that takes the user's file as-is and infers columns, r
 | `store` | Required | Branch identifier |
 | `product` | Required | Item name |
 | `sku` | Required | Must be unique per store+SKU |
-| `stock_qty` | Required | Current stock |
+| `stock_qty` | Required | Current stock. Negative values: see §9 |
 | `sales_qty` | Optional | If present, sell-through / average daily sales can be computed (§2 approximation). If absent, threshold fallback (below) |
 | `period_start`/`period_end` | Optional (required if `sales_qty` is present) | Because this is a period total rather than receipt-level history, the period over which `sales_qty` was summed must be stated for average daily sales to be computable. Date text is year-first (`YYYY-MM-DD`; `/` or `.` also separate); day- or month-first text is rejected as ambiguous |
 | `unit_price`/`currency` | Optional | For displaying revenue. Amounts are not summed without a currency code (same principle as §9) |
@@ -373,6 +373,14 @@ The branch folder scan generates a new `runId` on every run without comparing th
 - If the file actually changed (content change), send immediately regardless of the daily cap — the cap suppresses only "unchanged repeats".
 - **Scope of application finalized (T31)**: the judgment applies only to actual attempts to send email (there are issues and `SEND_MODE=live && --confirm`) — `no_suggestions`/`dry_run` involve no send in the first place, so they are unrelated to this policy and are processed as-is every time (a person's flow of repeatedly checking via dry-run must not be suppressed). Rationale in DESIGN §12.3.
 - Implementation contract in DESIGN §12.3, actual implementation in TASKS T31.
+
+### Failure email — a branch scan that cannot send its report
+
+Without this, a rejected inventory file looked to the owner exactly like "nothing is low".
+
+- **Policy**: in a real send run (`SEND_MODE=live && --confirm`), a branch scan that fails before the report is sent (file rejected or missing, database or setting error) emails the reason, including row numbers, to `REPORT_RECIPIENT`. The same failure of the same file is emailed once a day (the same 22-hour window as above); a different failure is emailed at once. Previews send nothing. HQ consolidated mode sends no email.
+- Not covered: a failure of the send itself, and runs that cannot send at all (no recipient, missing send settings).
+- Implementation contract in DESIGN §12.3.
 
 ### Tightened explore_sql allow conditions (SEC-001/002)
 

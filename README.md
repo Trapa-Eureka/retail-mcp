@@ -67,7 +67,7 @@ Open `template-example.csv` in the watch folder and you will see these columns.
 | `store` | Required | Store name, exactly as you want it shown in alerts. The example file uses the name you gave in onboarding |
 | `product` | Required | Human-readable product name |
 | `sku` | Required | Unique product code (always the same value for the same product) |
-| `stock_qty` | Required | Current stock |
+| `stock_qty` | Required | Current stock. A negative number is counted as 0 and listed as a warning in the alert email (HQ mode rejects it) |
 | `sales_qty` · `period_start` · `period_end` | Optional | If all three are given, "average daily sales" is calculated and the decision is made on **how many days the stock lasts**. Write dates year first, e.g. `2026-09-01`; `01/09/2026` is rejected because day and month cannot be told apart |
 | `low_stock_threshold` | Optional | Per-product threshold (falls back to the default from step 2 if absent) |
 | `pack_size` | Optional | Units per pack/box; when given, the suggested order quantity is rounded up to a whole number of packs |
@@ -81,7 +81,7 @@ cd ~/retail-mcp
 retail-mcp-scan
 ```
 
-It reads the file and shows the list of low-stock products and the reason (e.g. "stockout risk — days of cover 2.5, suggested 40") on screen. **No email is sent at this step** (default `SEND_MODE=dry_run`). If the file format is wrong, it tells you which column is the problem, so fix it and run again.
+It reads the file and shows the list of low-stock products and the reason (e.g. "stockout risk — days of cover 2.5, suggested 40") on screen. **No email is sent at this step** (default `SEND_MODE=dry_run`). If the file format is wrong, it tells you the row and column that are the problem, so fix it and run again. Once email sending is on (step 5), a run that fails this way also emails you the reason.
 
 ### 5. Turn On Email Sending
 
@@ -112,7 +112,7 @@ Register one line in cron on macOS/Linux (`crontab -e` opens an editor). An exam
 - `cd ~/retail-mcp` matters — it must run in the folder set up in step 2 to use the same settings and data.
 - If the file has not changed, the same alert is not sent again within 22 hours. A daily run therefore sends **one alert per day** even when the file stays the same, so that you can tell when it has "silently stopped". (If one day's run is delayed by more than 2 hours, for example because the computer was asleep, the next on-time run may skip that day.)
 - Running it more often (e.g. hourly) does not send the same alert on every run: an unchanged file is sent about once every 22 hours.
-- When a run finishes it returns exit code `0`; if it stops due to an unhandled error, the receipts (SCM) file could not be processed, or (HQ mode) a branch file failed to load, `1`. A receipts failure is also reported by email, even when nothing is low on stock. The log file (`scan.log`) contains, alongside the human-readable lines, one JSON line (`{"event":"folder_scan_completed", ...}`) that other tools can read.
+- When a run finishes it returns exit code `0`; if it stops due to an unhandled error, the receipts (SCM) file could not be processed, or (HQ mode) a branch file failed to load, `1`. A receipts failure is also reported by email, even when nothing is low on stock. So is a rejected inventory file, or any other failure before the report is sent: the email ("Folder scan failed") gives the reason and row numbers. The same failure of the same file is emailed once a day, a different one right away; previews send nothing. If no email can be sent (no network, missing or wrong send settings), only the log has the error. The log file (`scan.log`) contains, alongside the human-readable lines, one JSON line (`{"event":"folder_scan_completed", ...}`) that other tools can read.
 
 ### Where Data and Settings Live
 
@@ -124,6 +124,7 @@ Register one line in cron on macOS/Linux (`crontab -e` opens an editor). An exam
 ### Troubleshooting
 
 - **"… .lock is already in use by process …"** — two instances of the tool are running at the same time in the same folder. Wait for one to finish. If it keeps appearing even though the process has clearly died, confirm that retail-mcp is not running on any computer, then **only delete** the `.lock` file named in the message (do not edit or replace its contents).
+- **A "Folder scan failed" email** — no low stock report went out. Fix what the reason says (row numbers are the lines of your file) and the next run tries again.
 - **"no inventory file found (.csv/.xlsx)"** — check that there is a `.csv`/`.xlsx` file in the watch folder and that the folder path matches `CSV_WATCH_DIR` in `.env`.
 - **The email ends as "unknown whether it was sent (unknown)"** — the network dropped mid-response. Check in the Resend dashboard whether it actually went out; if not, re-run with that attempt's `run_id` passed as-is: `retail-mcp-scan --confirm --run-id=<that value>` (the failed run does not print it; it is recorded in the `agent_send_log` table). Resend prevents duplicate sends for the same run_id, but only **within 23 hours**. After that, the tool refuses and tells you to start a new run.
 - **Upgrade**: `npm install -g @shiz_son/retail-mcp@latest`. Your data is kept as-is.

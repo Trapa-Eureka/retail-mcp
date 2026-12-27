@@ -72,7 +72,9 @@ export function exportSnapshotCsv(source: SnapshotSource): string {
       store: escapeCsvFormulaPrefix(inv.storeId),
       product: escapeCsvFormulaPrefix(product?.name ?? inv.variantId),
       sku: escapeCsvFormulaPrefix(inv.variantId),
-      stock_qty: inv.inStock,
+      // Negative stock goes out as 0 (SPEC §9): HQ mode rejects a negative value, so one bad
+      // count would otherwise make HQ refuse the whole branch file.
+      stock_qty: Number(inv.inStock) < 0 ? "0" : inv.inStock,
       sales_qty: sales?.soldQty ?? "",
       period_start: sales ? formatDateUtc(sales.periodStart) : "",
       period_end: sales ? formatDateUtc(sales.periodEnd) : "",

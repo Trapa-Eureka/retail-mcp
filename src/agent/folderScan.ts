@@ -44,6 +44,7 @@ import {
   keepOtherBranchValues,
   type ValueConflict,
 } from "../core/consolidatedProducts.js";
+import { describeError } from "../core/describeError.js";
 import { CSV_STORE_RESOURCE_PREFIX } from "../core/freshness.js";
 import { mapScmRowsToPurchaseReceipts } from "../core/scmSchema.js";
 import { exportSnapshotCsv } from "../core/snapshotExport.js";
@@ -71,10 +72,12 @@ import {
 } from "../adapters/csvExcelParser.js";
 import { createResendEmailProvider } from "../adapters/resendProvider.js";
 import { logStructured } from "../adapters/structuredLog.js";
+import { DEFAULT_FAILURE_STATE_PATH, notifyScanFailure } from "./scanFailureNotice.js";
 import { enforceSameRunRetryPolicy } from "./sendRetryGate.js";
 import { createSystemClock } from "../adapters/systemClock.js";
 import {
   createWarehouseFromEnv,
+  DEFAULT_EMBEDDED_DATA_DIR,
   ensureNetworkMigrationsApplied,
 } from "../adapters/warehouseFactory.js";
 
@@ -152,6 +155,27 @@ async function findLatestInventoryFile(dir: string): Promise<string> {
 
 // ── Alert target decision (T17 result → human-readable list) ────────────────────────────────
 
+/** A negative stock_qty in the file: computed as 0, reported with the value the file has. */
+export interface NegativeStockItem {
+  storeId: string;
+  variantId: string;
+  name: string;
+  fileStock: number;
+}
+
+function negativeStockFrom(parsed: ParsedCsvExcelFile): NegativeStockItem[] {
+  const names = new Map(parsed.products.map((p) => [p.variantId, p.name]));
+  return parsed.inventory
+    .filter((r) => Number(r.inStock) < 0)
+    .map((r) => ({
+      storeId: r.storeId,
+      variantId: r.variantId,
+      name: names.get(r.variantId) ?? r.variantId,
+      fileStock: Number(r.inStock),
+    }))
+    .sort((a, b) => a.storeId.localeCompare(b.storeId) || a.name.localeCompare(b.name));
+}
+
 export interface FolderScanAlertItem {
   storeId: string;
   variantId: string;
@@ -219,12 +243,17 @@ function alertsFrom(
 function renderAlertText(
   alerts: FolderScanAlertItem[],
   reconciliation: StockReconciliationRow[],
+  negativeStock: NegativeStockItem[],
   scmStatus: ScmStatus,
   sourceFile: string,
   now: Date,
 ): string {
   const title =
-    alerts.length === 0 && reconciliation.length === 0 ? "Folder scan problem" : "Low stock alert";
+    alerts.length > 0 || reconciliation.length > 0
+      ? "Low stock alert"
+      : scmStatus.kind === "failed"
+        ? "Folder scan problem"
+        : "Inventory data warning";
   const lines: string[] = [`${title} — scanned at ${now.toISOString()} (source: ${sourceFile})`];
 
   const byStore = new Map<string, FolderScanAlertItem[]>();
@@ -237,6 +266,16 @@ function renderAlertText(
     lines.push("", `[Store: ${storeId}] (${items.length} items)`);
     for (const item of items) {
       lines.push(`- ${item.name} (stock ${item.inStock}): ${item.reason}`);
+    }
+  }
+
+  if (negativeStock.length > 0) {
+    lines.push("", `[Negative stock warning] (${negativeStock.length} items)`);
+    for (const item of negativeStock) {
+      lines.push(
+        `- ${item.name} (store ${item.storeId}, sku ${item.variantId}): the file says ` +
+          `${item.fileStock}, 0 was used — check the count.`,
+      );
     }
   }
 
@@ -508,6 +547,8 @@ export interface FolderScanOptions {
   confirm?: boolean;
   /** Required for live sends. */
   recipient?: string;
+  /** Where the once-a-day record of failure emails is kept. Default: `.retail-mcp/scan-failures.json`. */
+  failureStatePath?: string;
   subject?: string;
   /**
    * Folder watched for SCM receipt CSVs (manual export from Google Sheets etc.) — optional
@@ -537,6 +578,8 @@ export interface FolderScanResult {
    * excluded — see `scmStatus` for the insufficientData summary, 006 DATA-006).
    */
   reconciliation: StockReconciliationRow[];
+  /** Items whose file has a negative stock_qty (computed as 0, SPEC §9). */
+  negativeStock: NegativeStockItem[];
   /** Structured status of the SCM receipts pipeline (006 DATA-007) — not_configured/no_file/failed/ok.
    * This field exposes the "SCM processing failed but the low-stock alert still arrives as a normal result" problem. */
   scmStatus: ScmStatus;
@@ -666,14 +709,60 @@ function deactivateParamsFrom(parsed: ParsedCsvExcelFile): {
 }
 
 /**
- * Runs one full folder scan — parse → load (atomic) → alert decision → send (if needed) →
- * snapshot refresh → run log. A status='sending' reservation row is always committed before
- * `provider.send()` is called, to prevent double sends (same pattern as DESIGN §11.5, see
- * agent/reorder.ts).
+ * One full folder scan (see `scanFolder`). In a real send run (live && --confirm), a run that fails
+ * before the report is handed to the provider emails the reason instead (SPEC §18), then throws the
+ * original error as before.
  */
 export async function runFolderScan(
   deps: FolderScanDeps,
   opts: FolderScanOptions,
+): Promise<FolderScanResult> {
+  const progress: ScanProgress = { runId: opts.runId ?? randomUUID(), reportStarted: false };
+  try {
+    return await scanFolder(deps, opts, progress);
+  } catch (err) {
+    const willSend = opts.sendMode === "live" && (opts.confirm ?? false);
+    if (willSend && !progress.reportStarted && opts.recipient) {
+      await notifyScanFailure(
+        {
+          clock: deps.clock,
+          notificationProvider: deps.notificationProvider,
+          warehouse: deps.warehouse,
+        },
+        {
+          error: err,
+          recipient: opts.recipient,
+          watchDir: opts.watchDir,
+          runId: progress.runId,
+          statePath: opts.failureStatePath ?? DEFAULT_FAILURE_STATE_PATH,
+          ...(progress.sourceFile !== undefined ? { sourceFile: progress.sourceFile } : {}),
+          ...(progress.fileHash !== undefined ? { fileHash: progress.fileHash } : {}),
+        },
+      );
+    }
+    throw err;
+  }
+}
+
+/** What a failed scan had got to — read by `runFolderScan` to report the failure. */
+interface ScanProgress {
+  runId: string;
+  sourceFile?: string;
+  fileHash?: string;
+  /** True once a failure belongs to sending the report rather than to reading the file. */
+  reportStarted: boolean;
+}
+
+/**
+ * Parse → load (atomic) → alert decision → send (if needed) →
+ * snapshot refresh → run log. A status='sending' reservation row is always committed before
+ * `provider.send()` is called, to prevent double sends (same pattern as DESIGN §11.5, see
+ * agent/reorder.ts).
+ */
+async function scanFolder(
+  deps: FolderScanDeps,
+  opts: FolderScanOptions,
+  progress: ScanProgress,
 ): Promise<FolderScanResult> {
   if (path.resolve(opts.watchDir) === path.resolve(opts.snapshotDir)) {
     throw new Error(
@@ -686,13 +775,14 @@ export async function runFolderScan(
   const snapshotFileName = opts.snapshotFileName ?? DEFAULT_SNAPSHOT_FILE_NAME;
   assertSnapshotFileName(snapshotFileName);
 
-  const runId = opts.runId ?? randomUUID();
+  const runId = progress.runId;
   const sendMode = opts.sendMode ?? "dry_run";
   const confirm = opts.confirm ?? false;
   const willSend = sendMode === "live" && confirm;
   const now = deps.clock.now();
 
   const sourceFile = await findLatestInventoryFile(opts.watchDir);
+  progress.sourceFile = sourceFile;
 
   // Only the ingredients for the daily digest decision (TASKS T31, DATA-003) are prepared here —
   // the actual suppression decision is made only "at the moment a send is really attempted" (the
@@ -700,10 +790,11 @@ export async function runFolderScan(
   // are unrelated to this decision — for repeated runs (manual testing etc.) showing the same
   // report again every time is actually the natural behaviour here.
   const fileHash = await computeFileContentHash(sourceFile);
+  progress.fileHash = fileHash;
   const digestResource = digestResourceKey(opts.watchDir);
   const storedWatermark = parseDigestWatermark(await deps.warehouse.getCursor(digestResource));
 
-  const parsed = await parseInventoryFile(sourceFile, now);
+  const parsed = await parseInventoryFile(sourceFile, now, { allowNegativeStock: true });
   const sourceModifiedAt = (await stat(sourceFile)).mtime;
 
   // Only data that already parsed successfully reaches this point — on failure the line above
@@ -786,7 +877,8 @@ export async function runFolderScan(
   });
 
   const itemCount = parsed.inventory.length;
-  const issueCount = alerts.length + reconciliation.length;
+  const negativeStock = negativeStockFrom(parsed);
+  const issueCount = alerts.length + reconciliation.length + negativeStock.length;
 
   // A failed SCM step must reach the owner even when there is nothing else to report.
   const scmFailed = scmStatus.kind === "failed";
@@ -814,14 +906,23 @@ export async function runFolderScan(
       sent: false,
       messageId: null,
       reconciliation: [],
+      negativeStock,
       scmStatus,
     };
   }
 
-  const reportText = renderAlertText(alerts, reconciliation, scmStatus, sourceFile, now);
+  const reportText = renderAlertText(
+    alerts,
+    reconciliation,
+    negativeStock,
+    scmStatus,
+    sourceFile,
+    now,
+  );
   const subjectParts = [
     ...(alerts.length > 0 ? [`${alerts.length} low stock`] : []),
     ...(reconciliation.length > 0 ? [`${reconciliation.length} stock consistency warning(s)`] : []),
+    ...(negativeStock.length > 0 ? [`${negativeStock.length} negative stock warning(s)`] : []),
   ];
   if (scmFailed) subjectParts.push("SCM processing failed");
   const subject = opts.subject ?? `Alert — ${subjectParts.join(", ")}`;
@@ -851,6 +952,7 @@ export async function runFolderScan(
       sent: false,
       messageId: null,
       reconciliation,
+      negativeStock,
       scmStatus,
     };
   }
@@ -889,6 +991,7 @@ export async function runFolderScan(
       sent: false,
       messageId: null,
       reconciliation,
+      negativeStock,
       scmStatus,
     };
   }
@@ -899,6 +1002,10 @@ export async function runFolderScan(
     );
   }
   const recipient = opts.recipient;
+
+  // With an explicit --run-id a person is retrying a send, so a refusal or a duplicate reservation
+  // is about that send — not a scan failure to report.
+  progress.reportStarted = opts.runId !== undefined;
 
   // SR2-MAIL-003 — same as agent/reorder.ts: a same-run_id retry is allowed only within the
   // provider's dedupe retention window, and rows stuck in sending are closed as unknown before
@@ -916,6 +1023,7 @@ export async function runFolderScan(
     dryRun: false,
     errorCode: null,
   });
+  progress.reportStarted = true;
 
   try {
     const sendResult = await deps.notificationProvider.send({
@@ -951,6 +1059,7 @@ export async function runFolderScan(
       sent: true,
       messageId: sendResult.messageId,
       reconciliation,
+      negativeStock,
       scmStatus,
     };
   } catch (err) {
@@ -1144,7 +1253,53 @@ function createProviderFor(sendMode: "dry_run" | "live", confirm: boolean): Noti
   };
 }
 
-async function runBranchMain(clock: Clock, handle: { warehouse: Warehouse }): Promise<void> {
+/** Kept next to the data directory rather than in the database, which may be what failed. */
+function failureStatePathFromEnv(): string {
+  const dataDir = process.env["RETAIL_MCP_DATA_DIR"] || DEFAULT_EMBEDDED_DATA_DIR;
+  return path.join(path.dirname(path.resolve(dataDir)), "scan-failures.json");
+}
+
+/**
+ * For failures before `runFolderScan` (settings, database open, missing schema), which it cannot
+ * report itself. Only a real send run with a recipient and usable send settings emails anything.
+ */
+async function reportStartupFailure(
+  clock: Clock,
+  error: unknown,
+  warehouse?: Warehouse,
+): Promise<void> {
+  const recipient = process.env["REPORT_RECIPIENT"];
+  if (process.env["SEND_MODE"] !== "live" || !process.argv.includes("--confirm") || !recipient) {
+    return;
+  }
+  let notificationProvider: NotificationProvider;
+  try {
+    notificationProvider = createResendEmailProvider();
+  } catch (err) {
+    console.error(`Cannot email the scan failure: ${describeError(err)}`);
+    return;
+  }
+  await notifyScanFailure(
+    { clock, notificationProvider, ...(warehouse ? { warehouse } : {}) },
+    {
+      error,
+      recipient,
+      watchDir: process.env["CSV_WATCH_DIR"] ?? "",
+      runId: parseNamedArg(process.argv, "run-id") ?? randomUUID(),
+      statePath: failureStatePathFromEnv(),
+    },
+  );
+}
+
+/** The branch run's settings from the environment; throws when one is missing or invalid. */
+function branchSettings(): {
+  watchDir: string;
+  snapshotDir: string;
+  defaultLowStockThreshold: number | undefined;
+  confirm: boolean;
+  sendMode: "dry_run" | "live";
+  notificationProvider: NotificationProvider;
+} {
   const watchDir = process.env["CSV_WATCH_DIR"];
   if (!watchDir) {
     throw new Error(
@@ -1168,6 +1323,32 @@ async function runBranchMain(clock: Clock, handle: { warehouse: Warehouse }): Pr
 
   const confirm = process.argv.includes("--confirm");
   const sendMode = parseSendMode();
+  return {
+    watchDir,
+    snapshotDir,
+    defaultLowStockThreshold,
+    confirm,
+    sendMode,
+    notificationProvider: createProviderFor(sendMode, confirm),
+  };
+}
+
+async function runBranchMain(clock: Clock, handle: { warehouse: Warehouse }): Promise<void> {
+  let settings: ReturnType<typeof branchSettings>;
+  try {
+    settings = branchSettings();
+  } catch (err) {
+    await reportStartupFailure(clock, err, handle.warehouse);
+    throw err;
+  }
+  const {
+    watchDir,
+    snapshotDir,
+    defaultLowStockThreshold,
+    confirm,
+    sendMode,
+    notificationProvider,
+  } = settings;
   // --run-id=<value> (SR2-MAIL-001, second adversarial review response) — same reason as
   // agent/reorder.ts. If not given, falls back to randomUUID() as before (see runFolderScan).
   const runId = parseNamedArg(process.argv, "run-id");
@@ -1176,11 +1357,12 @@ async function runBranchMain(clock: Clock, handle: { warehouse: Warehouse }): Pr
     {
       warehouse: handle.warehouse,
       clock,
-      notificationProvider: createProviderFor(sendMode, confirm),
+      notificationProvider,
     },
     {
       watchDir,
       snapshotDir,
+      failureStatePath: failureStatePathFromEnv(),
       ...(process.env["CSV_SNAPSHOT_FILE_NAME"]
         ? { snapshotFileName: process.env["CSV_SNAPSHOT_FILE_NAME"] }
         : {}),
@@ -1273,12 +1455,25 @@ async function main(): Promise<void> {
   const mode = parseCsvMode();
 
   // Without DATABASE_URL, start on embedded PGlite (T14, SPEC §12).
-  const handle = await createWarehouseFromEnv();
+  // HQ mode sends no email, so only the branch mode reports startup failures.
+  let handle: Awaited<ReturnType<typeof createWarehouseFromEnv>>;
+  try {
+    handle = await createWarehouseFromEnv();
+  } catch (err) {
+    if (mode === "branch") await reportStartupFailure(clock, err);
+    throw err;
+  }
   try {
     // SR2-REL-001 (second adversarial review) — on the network Postgres (DATABASE_URL) path, if the
     // schema is missing or only partially applied, stop right here with clear guidance instead of
     // a raw Postgres error. The embedded PGlite path is already auto-migrated, so this is a no-op.
-    await ensureNetworkMigrationsApplied(handle);
+    try {
+      await ensureNetworkMigrationsApplied(handle);
+    } catch (err) {
+      // No warehouse: its send log may be exactly what is missing.
+      if (mode === "branch") await reportStartupFailure(clock, err);
+      throw err;
+    }
 
     if (mode === "consolidated") {
       await runConsolidatedMain(clock, handle);

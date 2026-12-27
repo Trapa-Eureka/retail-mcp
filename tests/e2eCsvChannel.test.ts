@@ -101,7 +101,7 @@ North Branch,Water 500ml,SKU-WATER,100,28,2026-08-01,2026-08-29,
     expect(snapshotContent).toContain("North Branch");
   });
 
-  it("if parsing fails it ends with a clear error, no alert and no snapshot (re-confirming no load)", async () => {
+  it("if parsing fails it ends with a clear error, only a failure email and no load", async () => {
     const warehouse = await makeWarehouse();
     const notificationProvider = createMockNotificationProvider();
     // Invalid header without the sku column at all — the T15 zod parsing rejects it for a missing required column.
@@ -114,12 +114,22 @@ North Branch,Water 500ml,SKU-WATER,100,28,2026-08-01,2026-08-29,
     await expect(
       runFolderScan(
         { warehouse, clock: createFixedClock(NOW_ISO), notificationProvider },
-        { watchDir, snapshotDir, sendMode: "live", confirm: true, recipient: "owner@example.com" },
+        {
+          watchDir,
+          snapshotDir,
+          sendMode: "live",
+          confirm: true,
+          recipient: "owner@example.com",
+          failureStatePath: join(watchDir, "..", "scan-failures.json"),
+        },
       ),
     ).rejects.toThrow();
 
     expect(await warehouse.queryStock({})).toHaveLength(0);
-    expect(notificationProvider.sent).toHaveLength(0);
+    // No stock alert — only the notice that the file could not be read (SPEC §18).
+    expect(notificationProvider.sent).toMatchObject([
+      { subject: "Folder scan failed — inventory.csv" },
+    ]);
   });
 });
 

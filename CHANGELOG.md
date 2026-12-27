@@ -8,6 +8,9 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 
 ### Fixed
 
+- A branch scan that fails before sending its report (rejected inventory file, unreadable folder, database or setting problem) now emails the reason when run with `SEND_MODE=live --confirm`: once a day for the same failure of the same file, at once for a different one. Before, no email went out at all.
+- A negative `stock_qty` in a branch inventory file is computed as 0 and listed in the alert email, as the SPEC says, instead of rejecting the whole file. The branch snapshot writes it as 0, so HQ mode (which still rejects negative values) accepts it.
+- Row numbers in inventory file errors are the file's own line/row numbers again when there are blank lines (CSV and XLSX).
 - MCP query tools and the reorder report count the sales read from inventory files, not only Loyverse receipts.
 - The folder scan skips Excel lock files (`~$*.xlsx`) and `._` files, keeps the low-stock alert when the SCM receipts store cannot be decided, and no longer cuts SKUs or store names at a `:`.
 - Running onboarding again no longer overwrites `template-example.csv`, and no example file is added to a watch folder that already holds an inventory file (the newer example would have been scanned in place of the real data).

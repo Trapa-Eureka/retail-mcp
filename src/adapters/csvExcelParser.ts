@@ -67,16 +67,28 @@ export interface ParsedCsvExcelFile {
   salesPeriodAgg: SalesPeriodAggRow[];
 }
 
+export interface ParseInventoryOptions {
+  /** Keep a negative stock_qty (as the raw value) instead of rejecting the file — branch scan only. */
+  allowNegativeStock?: boolean;
+}
+
 /**
  * Validate an array of raw rows already parsed per header (the intermediate representation
  * shared by CSV/XLSX) and group them into domain rows. Pure function — no file IO (testable).
  */
-export function mapRowsToDomain(rawRows: unknown[], now: Date): ParsedCsvExcelFile {
+export function mapRowsToDomain(
+  rawRows: unknown[],
+  now: Date,
+  opts: ParseInventoryOptions & {
+    /** Line/row number of each raw row in the source file. Default: header on line 1, no gaps. */
+    rowNumbers?: number[];
+  } = {},
+): ParsedCsvExcelFile {
   // Spreadsheet CSV exports often end in rows of bare commas. They are skipped, but keep counting
   // towards the row numbers used in error messages.
-  // +2: 0-based index to 1-based, plus the header row.
+  // Fallback +2: 0-based index to 1-based, plus the header row.
   const filled = rawRows
-    .map((raw, i) => ({ raw, rowNo: i + 2 }))
+    .map((raw, i) => ({ raw, rowNo: opts.rowNumbers?.[i] ?? i + 2 }))
     .filter(({ raw }) => !isBlankRow(raw));
   if (filled.length === 0) {
     throw new Error(
@@ -88,7 +100,7 @@ export function mapRowsToDomain(rawRows: unknown[], now: Date): ParsedCsvExcelFi
   const rows: CsvRow[] = [];
   filled.forEach(({ raw, rowNo }) => {
     try {
-      rows.push(parseCsvRow(raw));
+      rows.push(parseCsvRow(raw, opts));
     } catch (err) {
       parseErrors.push(`row ${rowNo} — ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -233,34 +245,70 @@ function isBlankRow(raw: unknown): boolean {
 
 /** Check the file size before parsing (SEC-003, TASKS T32) — the content is loaded into memory
  * only once this passes. */
-async function parseCsvFile(filePath: string, now: Date): Promise<ParsedCsvExcelFile> {
+/**
+ * The line each record starts on in the file. `csv-parse`'s own `info.lines` cannot be used: it
+ * is the last line of a record and counts a CRLF inside quotes twice. Its byte offsets are exact,
+ * so the lines are counted here. Blank lines before a record are skipped over.
+ */
+function recordStartLines(text: string, headerEnd: number, recordEnds: number[]): number[] {
+  const bytes = Buffer.from(text, "utf8");
+  const [LF, CR] = [10, 13];
+  let pos = 0;
+  let line = 1;
+  const advance = (): void => {
+    if (bytes[pos] === LF || (bytes[pos] === CR && bytes[pos + 1] !== LF)) line += 1;
+    pos += 1;
+  };
+  let previousEnd = headerEnd;
+  return recordEnds.map((end) => {
+    while (pos < previousEnd) advance();
+    // `\s` covers what `trim` drops, including full-width and no-break spaces.
+    const lead = /^\s*/.exec(bytes.toString("utf8", pos, end))![0];
+    const start = pos + Buffer.byteLength(lead, "utf8");
+    while (pos < start) advance();
+    previousEnd = end;
+    return line;
+  });
+}
+
+async function parseCsvFile(
+  filePath: string,
+  now: Date,
+  opts: ParseInventoryOptions,
+): Promise<ParsedCsvExcelFile> {
   await assertFileSizeWithinLimit(filePath);
   const bytes = await readFile(filePath);
   const { text } = decodeFileBytes(bytes);
 
-  let rawRows: unknown[];
+  let records: { record: unknown; info: { bytes: number } }[];
+  let headerEnd: number;
   try {
-    rawRows = parseCsvText<unknown>(text, {
-      columns: true,
-      skip_empty_lines: true,
-      trim: true,
-    });
+    const base = { skip_empty_lines: true, trim: true, info: true } as const;
+    records = parseCsvText(text, { ...base, columns: true }) as unknown as typeof records;
+    const header = parseCsvText(text, { ...base, to: 1 }) as unknown as typeof records;
+    headerEnd = header[0]?.info.bytes ?? 0;
   } catch (err) {
     throw new Error(
       `Could not parse the CSV format (${filePath}): ${err instanceof Error ? err.message : String(err)}`,
       { cause: err },
     );
   }
-  assertRowCountWithinLimit(rawRows.length, filePath);
+  assertRowCountWithinLimit(records.length, filePath);
+  const rawRows = records.map((r) => r.record);
+  const rowNumbers = recordStartLines(
+    text,
+    headerEnd,
+    records.map((r) => r.info.bytes),
+  );
   rawRows.forEach((raw, i) => {
     if (typeof raw !== "object" || raw === null) return;
     for (const [column, value] of Object.entries(raw as Record<string, unknown>)) {
       if (typeof value === "string") {
-        assertCellLengthWithinLimit(value, `${filePath} row ${i + 2} column ${column}`);
+        assertCellLengthWithinLimit(value, `${filePath} row ${rowNumbers[i]} column ${column}`);
       }
     }
   });
-  return mapRowsToDomain(rawRows, now);
+  return mapRowsToDomain(rawRows, now, { ...opts, rowNumbers });
 }
 
 function cellPlainText(cell: ExcelJS.Cell): string {
@@ -346,7 +394,11 @@ function xlsxColumnValue(
  * the "known residual risk" in the `fileLimits.ts` doc. To be revisited once the streaming
  * reader stabilizes on the ExcelJS side (TASKS T33+).
  */
-async function parseExcelFile(filePath: string, now: Date): Promise<ParsedCsvExcelFile> {
+async function parseExcelFile(
+  filePath: string,
+  now: Date,
+  opts: ParseInventoryOptions,
+): Promise<ParsedCsvExcelFile> {
   await assertFileSizeWithinLimit(filePath);
 
   const workbook = new ExcelJS.Workbook();
@@ -367,6 +419,7 @@ async function parseExcelFile(filePath: string, now: Date): Promise<ParsedCsvExc
   }
 
   const rawRows: Record<string, unknown>[] = [];
+  const rowNumbers: number[] = [];
   worksheet.eachRow((row, rowNumber) => {
     if (rowNumber === 1) return;
     const obj: Record<string, unknown> = {};
@@ -395,17 +448,22 @@ async function parseExcelFile(filePath: string, now: Date): Promise<ParsedCsvExc
     if (hasAnyValue) {
       assertRowCountWithinLimit(rawRows.length + 1, filePath);
       rawRows.push(obj);
+      rowNumbers.push(rowNumber);
     }
   });
 
-  return mapRowsToDomain(rawRows, now);
+  return mapRowsToDomain(rawRows, now, { ...opts, rowNumbers });
 }
 
 /** Parse as CSV or XLSX depending on the extension. `now` is the inventory snapshot time
  * (taken from the caller's Clock). */
-export async function parseInventoryFile(filePath: string, now: Date): Promise<ParsedCsvExcelFile> {
+export async function parseInventoryFile(
+  filePath: string,
+  now: Date,
+  opts: ParseInventoryOptions = {},
+): Promise<ParsedCsvExcelFile> {
   const lower = filePath.toLowerCase();
-  if (lower.endsWith(".csv")) return parseCsvFile(filePath, now);
-  if (lower.endsWith(".xlsx")) return parseExcelFile(filePath, now);
+  if (lower.endsWith(".csv")) return parseCsvFile(filePath, now, opts);
+  if (lower.endsWith(".xlsx")) return parseExcelFile(filePath, now, opts);
   throw new Error(`Unsupported file format: ${filePath}. Only .csv or .xlsx files are supported.`);
 }

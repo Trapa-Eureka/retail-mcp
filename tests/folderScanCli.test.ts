@@ -190,6 +190,33 @@ describe("retail-mcp-scan CLI without a Resend key", () => {
     });
   }, 60_000);
 
+  // Without a key no provider can be built, so nothing can be sent; the message shows that a
+  // failure found before the scan reaches the failure email step in a real send run only.
+  it("tries to email a setting error found before the scan, in a branch send run only", async () => {
+    const stderrOf = async (
+      args: string[],
+      extra: Record<string, string> = {},
+    ): Promise<string> => {
+      const env = {
+        PATH: process.env["PATH"] ?? "",
+        TMPDIR: dir,
+        CSV_WATCH_DIR: join(dir, "watch"),
+        SEND_MODE: "live",
+        REPORT_RECIPIENT: "owner@example.com",
+        ...extra,
+      };
+      return run(process.execPath, ["--import", TSX, CLI, ...args], { cwd: dir, env }).then(
+        (r) => r.stderr,
+        (err: { stderr: string }) => err.stderr,
+      );
+    };
+
+    const tried = "Cannot email the scan failure";
+    expect(await stderrOf(["--confirm"])).toContain(tried);
+    expect(await stderrOf([])).not.toContain(tried);
+    expect(await stderrOf(["--confirm"], { CSV_MODE: "consolidated" })).not.toContain(tried);
+  }, 120_000);
+
   it("a real send (live + --confirm) still fails before scanning without the key", async () => {
     await expect(scan({ SEND_MODE: "live" }, "--confirm")).rejects.toMatchObject({
       code: 1,
