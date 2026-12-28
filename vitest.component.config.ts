@@ -9,7 +9,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["tests/component/**/*.test.ts"],
-    // pg_sleep-based timeout tests are mixed with real network round trips, so allow more headroom than the default 20 seconds.
+    // pg_sleep-based timeout tests are mixed with real network round trips, so allow more headroom than Vitest's default 5 seconds.
     testTimeout: 30_000,
     // coverage is measured only in the default gate (vitest.config.ts) — not a target here.
     coverage: { enabled: false },

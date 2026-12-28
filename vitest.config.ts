@@ -1,4 +1,4 @@
-import { defaultExclude, defineConfig } from "vitest/config";
+import { configDefaults, defaultExclude, defineConfig } from "vitest/config";
 
 // vitest.config.ts is plain JS re-evaluated on every run, so whether --coverage is on can be
 // determined directly from process.argv (no separate env var or script change needed).
@@ -7,7 +7,11 @@ const coverageEnabled = process.argv.includes("--coverage");
 export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts"],
+    // Creates the migrated test database once per run (src/mocks/pglite.ts).
+    globalSetup: ["tests/globalSetup.ts"],
     setupFiles: ["tests/setup.ts"],
+    // Watch mode: no test imports the migrations, so a change to one would not rerun anything.
+    forceRerunTriggers: [...configDefaults.forceRerunTriggers, "**/migrations/*.sql"],
     exclude: [
       ...defaultExclude,
       // tests/component/** is a separate suite that needs a real Postgres (QA-004, TASKS T35,
@@ -27,18 +31,17 @@ export default defineConfig({
       // The instrumentation exclusion remains valid separately from that.)
       ...(coverageEnabled ? ["tests/performance.test.ts"] : []),
     ],
-    // PGlite (in-process Postgres) startup has been observed to exceed the default 5000ms in
-    // CI/shared-CPU environments (especially when overlapping with --coverage's v8 instrumentation
-    // overhead) — raised to a generous 20 seconds. The 50k-row performance guard itself asserts its
-    // own BUDGET_MS (10 seconds of CPU time) directly inside the test, independent of this value.
-    testTimeout: 20_000,
-    // hookTimeout is set to the same value — PGlite startup (`createTestWarehouse()`) happens inside
-    // a `beforeEach` **hook** in most suites, so hookTimeout (default 10 seconds) applies rather than
-    // testTimeout. When only testTimeout was raised above, the same flake remained on the hook side
-    // — under local parallel load three unrelated suites failed with "Hook timed out in 10000ms"
-    // (reorderAgent/mcpTools etc., all on the createTestWarehouse line) and passed when re-run in
-    // isolation (observed during second adversarial review SR2-MAIL-002 work, 2026-09-04).
-    hookTimeout: 20_000,
+    // These two limits only stop a hang; they are not a performance budget. Each lower value (5s, 10s,
+    // 20s) was exceeded by healthy tests on a slow CI runner or a busy local machine: on 2026-12-28
+    // the suite took 687s on macos-latest (about 60s locally, both with --maxWorkers=1) and a test
+    // that takes under 1s locally passed 20s. 60s is what the CLI tests already use. The 50k-row
+    // performance guard asserts its own BUDGET_MS (10 seconds of CPU time) inside the test,
+    // independent of this value.
+    testTimeout: 60_000,
+    // Same value: most suites start PGlite (`createTestWarehouse()`) in a `beforeEach` **hook**, where
+    // hookTimeout applies rather than testTimeout. Raising only testTimeout once left the same flake
+    // on the hook side.
+    hookTimeout: 60_000,
     coverage: {
       provider: "v8",
       // The scope, previously core only, is widened per QA-003 (008 review, TASKS T35) — enforced

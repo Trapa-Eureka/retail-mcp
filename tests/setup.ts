@@ -1,4 +1,6 @@
-import { afterEach } from "vitest";
-import { closeTestWarehouses } from "../src/mocks/pglite.js";
+import { afterEach, inject } from "vitest";
+import { closeTestWarehouses, useWarehouseSnapshot } from "../src/mocks/pglite.js";
+
+useWarehouseSnapshot(inject("warehouseSnapshotPath"));
 
 afterEach(closeTestWarehouses);

@@ -32,7 +32,7 @@ const PRODUCT_COUNT = 50;
  */
 const BUDGET_MS = 10_000;
 
-/** Only stops a hang. The default 20s would be a second, wall-clock budget on a busy runner. */
+/** Only stops a hang. The default limit would be a second, wall-clock budget on a busy runner. */
 const TEST_TIMEOUT_MS = 120_000;
 
 function makeSyntheticLoyverseClient(

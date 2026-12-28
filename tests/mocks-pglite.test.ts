@@ -1,11 +1,28 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   closeTestWarehouses,
   createEmptyTestDb,
   createTestWarehouse,
 } from "../src/mocks/pglite.js";
 
+const fileLoadedAt = Date.now();
+
 describe("createTestWarehouse", () => {
+  // Migrating once per file counted towards the first test's time limit, which it passed in CI.
+  it("loads the database migrated once for the whole run, not one migrated by this file", async () => {
+    const db = await createTestWarehouse();
+    const { rows } = await db.query<{ last: Date }>(
+      "select max(applied_at) as last from schema_migrations",
+    );
+    expect(rows[0]?.last.getTime()).toBeLessThan(fileLoadedAt);
+  });
+
+  it("fails with the fix instead of migrating when the shared snapshot is not wired up", async () => {
+    vi.resetModules();
+    const fresh = await import("../src/mocks/pglite.js");
+    await expect(fresh.createTestWarehouse()).rejects.toThrow(/tests\/globalSetup\.ts/);
+  });
+
   it("returns a fresh PGlite instance with the schema applied", async () => {
     const db = await createTestWarehouse();
     const { rows } = await db.query<{ table_name: string }>(
