@@ -7,6 +7,7 @@ import {
   decodeFileBytes,
   mapRowsToDomain,
   parseInventoryFile,
+  readCsvRows,
 } from "../src/adapters/csvExcelParser.js";
 import { MAX_CELL_LENGTH, MAX_ROWS } from "../src/adapters/fileLimits.js";
 
@@ -432,5 +433,42 @@ describe("parseInventoryFile — spreadsheet export quirks", () => {
   ])("rejects the CSV period %s to %s", async (start, end) => {
     const file = await csv([`S,Cola,1,3,30,${start},${end}`]);
     await expect(parseInventoryFile(file, NOW)).rejects.toThrow(/period_start/);
+  });
+});
+
+// csv-parse counts a CRLF inside quotes as two lines; its own errors must not show that.
+describe("line numbers of CSV structure errors", () => {
+  const header = "store,product,sku,stock_qty";
+  const twoLineRow = (eol: string) => `A,"Cola${eol}zero",S1,1`;
+
+  it.each([
+    ["a wrong column count", ["A,Chips,S2"], /on line 4$/],
+    ["an unclosed quote", ['A,"Chips,S2,1', "A,Gum,S3,1"], /at line 5$/],
+    ["a text after a closing quote", ['A,"Chips"x,S2,1'], /at line 4 instead/],
+    ["a quote inside a field", ['A,Chips"x",S2,1'], /at line 4,/],
+  ])("gives the file's line for %s", async (_name, badRows, line) => {
+    const dir = await mkdtemp(join(tmpdir(), "retail-mcp-csv-lines-"));
+    try {
+      for (const eol of ["\r\n", "\n"]) {
+        const file = join(dir, "inventory.csv");
+        const text = [header, twoLineRow(eol), ...badRows].join(eol) + eol;
+        await writeFile(file, text, "utf8");
+        const error = await parseInventoryFile(file, new Date(0)).then(
+          () => null,
+          (err: unknown) => err as Error,
+        );
+        expect(error?.message).toContain("Could not parse the CSV format");
+        expect(error?.message).toMatch(line);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the CRLF inside a quoted value and counts it once for later rows", () => {
+    const text = [header, twoLineRow("\r\n"), "A,Chips,S2,1"].join("\r\n");
+    const { rows, rowNumbers } = readCsvRows(text);
+    expect(rows[0]).toMatchObject({ product: "Cola\r\nzero" });
+    expect(rowNumbers).toEqual([2, 4]);
   });
 });

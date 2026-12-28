@@ -97,7 +97,7 @@ describe("mapScmRowsToPurchaseReceipts", () => {
   it("throws an error saying which row when an invalid row is mixed in", () => {
     expect(() =>
       mapScmRowsToPurchaseReceipts([VALID_INBOUND_ROW, { ...VALID_INBOUND_ROW, qty: "0" }], "HQ"),
-    ).toThrow(/row 2/);
+    ).toThrow(/row 3:/); // header on line 1, so the second row is on line 3
   });
 
   it("parses the real sample sheet snapshot (tests/fixtures/scm/sample-receipts.csv) to the end", async () => {
