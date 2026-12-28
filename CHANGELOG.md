@@ -6,8 +6,14 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
+Mostly fixes, but **check your files before upgrading**: sales period and receipt dates must now be written year first, and all running retail-mcp processes must be stopped. The commands now also read the settings file, so a scheduled run can start sending real email (all three explained below).
+
 ### Fixed
 
+- The MCP server reports the package version to clients. 0.2.0 reported `0.1.0`.
+- The README's cron and launchd examples use the full paths of `node` and the command. cron's short `PATH` found neither.
 - A branch scan that fails before sending its report (rejected inventory file, unreadable folder, database or setting problem) now emails the reason when run with `SEND_MODE=live --confirm`: once a day for the same failure of the same file, at once for a different one. Before, no email went out at all.
 - A negative `stock_qty` in a branch inventory file is computed as 0 and listed in the alert email, as the SPEC says, instead of rejecting the whole file. The branch snapshot writes it as 0, so HQ mode (which still rejects negative values) accepts it.
 - Row numbers in inventory file errors are the file's own line/row numbers again when there are blank lines (CSV and XLSX).

@@ -25,6 +25,7 @@ import {
   EXPLORE_SQL_MAX_TIMEOUT_MS,
 } from "./adapters/exploreSqlExecutor.js";
 import { createLoyverseClientFromEnv } from "./adapters/loyverseClient.js";
+import { readPackageVersion } from "./adapters/packageVersion.js";
 import { runCli } from "./adapters/loadEnvFile.js";
 import { isMainModule } from "./adapters/mainModule.js";
 import { createSystemClock } from "./adapters/systemClock.js";
@@ -391,7 +392,7 @@ export async function createRetailMcpServer(): Promise<{
   await ensureNetworkMigrationsApplied(handle);
   const clock = createSystemClock();
 
-  const server = new McpServer({ name: "retail-mcp", version: "0.1.0" });
+  const server = new McpServer({ name: "retail-mcp", version: readPackageVersion() });
 
   const registerDeps: RegisterToolsDeps = { warehouse: handle.warehouse, clock, config };
   if (config.syncToolEnabled) {

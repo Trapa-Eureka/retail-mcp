@@ -74,7 +74,9 @@ async function installFresh(tarballPath: string, installDir: string): Promise<vo
     path.join(installDir, "package.json"),
     JSON.stringify({ name: "retail-mcp-pack-smoke", version: "0.0.0", private: true }, null, 2),
   );
-  run("npm", ["install", "--omit=dev", tarballPath], installDir);
+  // --engine-strict: an install on a Node version the README calls supported must not pull in a
+  // dependency that rejects it (CI runs this on the oldest supported major).
+  run("npm", ["install", "--omit=dev", "--engine-strict", tarballPath], installDir);
 }
 
 async function assertExecutable(binPath: string): Promise<void> {
@@ -100,6 +102,16 @@ async function verifyMcpServerBin(installDir: string): Promise<void> {
   });
   try {
     await client.connect(transport);
+    const manifest = JSON.parse(await readFile(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+      version: string;
+    };
+    const reported = client.getServerVersion()?.version;
+    if (reported !== manifest.version) {
+      throw new Error(
+        `The server reports version ${String(reported)}, package.json says ${manifest.version}.`,
+      );
+    }
+    console.log(`server version confirmed: ${reported}`);
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     if (JSON.stringify(names) !== JSON.stringify(EXPECTED_DEFAULT_TOOLS)) {

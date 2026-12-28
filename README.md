@@ -103,11 +103,29 @@ Without `--confirm`, nothing is sent even when `SEND_MODE=live` (a double lock a
 
 ### 6. Run Automatically Every Day
 
-Register one line in cron on macOS/Linux (`crontab -e` opens an editor). An example that runs every morning at 7:
+cron (macOS/Linux) can run the scan for you. cron knows very few folders (`PATH` is typically only `/usr/bin:/bin`), so it cannot find `node` or `retail-mcp-scan` by name. The commands below fill in their full paths for you. Run them one at a time, in the same terminal where `retail-mcp-scan` works.
+
+**a. Try it the way cron will run it** (a preview, nothing is sent). You should see the same result as in step 4:
 
 ```bash
-0 7 * * * cd ~/retail-mcp && retail-mcp-scan --confirm >> ~/retail-mcp/scan.log 2>&1
+env -i HOME="$HOME" PATH=/usr/bin:/bin /bin/sh -c "cd ~/retail-mcp && \"$(command -v node)\" \"$(command -v retail-mcp-scan)\""
 ```
+
+**b. Print your cron line.** This example runs every morning at 7:
+
+```bash
+echo "0 7 * * * cd ~/retail-mcp && \"$(command -v node)\" \"$(command -v retail-mcp-scan)\" --confirm >> ~/retail-mcp/scan.log 2>&1"
+```
+
+Copy the whole printed line. If it contains `""`, a command was not found: do not use it.
+
+**c. Register it.** Run the command below, paste the line at the end of the file (`-w` keeps the editor from breaking it in two), then press `Ctrl+O`, `Enter`, `Ctrl+X` to save and close. `crontab -l` shows what is registered.
+
+```bash
+EDITOR="nano -w" crontab -e
+```
+
+The line holds the paths as they are today. Repeat a–c after changing how Node.js is installed (for example switching versions with nvm). Do not use this line if Node.js was installed with Volta, fnm, asdf or mise, even when step a succeeds: their paths may not work in a scheduled run. Install Node.js from https://nodejs.org instead. On macOS, keep the folders out of Desktop, Documents and Downloads, which cron may not be allowed to read.
 
 - `cd ~/retail-mcp` matters — it must run in the folder set up in step 2 to use the same settings and data.
 - If the file has not changed, the same alert is not sent again within 22 hours. A daily run therefore sends **one alert per day** even when the file stays the same, so that you can tell when it has "silently stopped". (If one day's run is delayed by more than 2 hours, for example because the computer was asleep, the next on-time run may skip that day.)
@@ -226,12 +244,35 @@ This path syncs sales and inventory from the POS API and sends reorder suggestio
 2. For the first live send, switch to `SEND_MODE=live`, then have **a human run** `retail-mcp-reorder --sync --confirm` (repository: `npm run agent:reorder -- --sync --confirm`) once, confirm arrival, and only then register it with the scheduler.
 3. Check before sending: that `BUSINESS_TIMEZONE` is the store's actual timezone (the basis for all period calculations; DB storage is UTC), and that each `last_synced_at` from `sync_status` is recent (stale threshold 24 hours; `STALE_THRESHOLD_HOURS` changes it for the MCP query tools only, not for `retail-mcp-reorder`).
 
+To run it every Monday at 07:00, register the line printed by this command with `EDITOR="nano -w" crontab -e` (cron cannot find `node` by name, hence the full paths — see step 6 above):
+
 ```bash
-# crontab -e — sync + reorder suggestions every Monday at 07:00
-0 7 * * 1 cd ~/retail-mcp && retail-mcp-reorder --sync --confirm >> ~/retail-mcp/reorder.log 2>&1
+echo "0 7 * * 1 cd ~/retail-mcp && \"$(command -v node)\" \"$(command -v retail-mcp-reorder)\" --sync --confirm >> ~/retail-mcp/reorder.log 2>&1"
 ```
 
-With macOS `launchd`, put the same command in `ProgramArguments` of `~/Library/LaunchAgents/com.retail-mcp.reorder.plist` and register it with `launchctl load`.
+With macOS `launchd` instead, save the file below as `~/Library/LaunchAgents/com.retail-mcp.reorder.plist`, replace the two `/full/path/to/...` parts with what `command -v node` and `command -v retail-mcp-reorder` print, and register it with `launchctl load ~/Library/LaunchAgents/com.retail-mcp.reorder.plist`. The command must go through `/bin/sh -c`, and `&` and `>` are written `&amp;` and `&gt;` in this file.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.retail-mcp.reorder</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>cd ~/retail-mcp &amp;&amp; "/full/path/to/node" "/full/path/to/retail-mcp-reorder" --sync --confirm &gt;&gt; ~/retail-mcp/reorder.log 2&gt;&amp;1</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Weekday</key><integer>1</integer>
+    <key>Hour</key><integer>7</integer>
+    <key>Minute</key><integer>0</integer>
+  </dict>
+</dict>
+</plist>
+```
 
 ---
 
