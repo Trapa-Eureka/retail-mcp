@@ -59,7 +59,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         node: [20, 22]
-    runs-on: ${{ matrix.os }}
+    # On pull_request the `macos-latest` entry actually runs on GitHub's Intel Mac runner
+    # (`macos-26-intel`), to cut the long wait for a Mac runner; after the merge (push to main) it
+    # runs on `macos-latest` as before. `matrix.os` stays `macos-latest`, so the required check names
+    # (`test (macos-latest, node 20)` etc.) are the same for both events. The test steps and their
+    # time limits are the same on both runners.
+    runs-on: ${{ github.event_name == 'pull_request' && matrix.os == 'macos-latest' && 'macos-26-intel' || matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
