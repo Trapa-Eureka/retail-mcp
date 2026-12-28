@@ -7,7 +7,11 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Every test starts about 15 git processes, most of them in beforeEach, and starting a process is
+// what a slow runner is slowest at. Same limit as the CLI tests (cleanupCli, folderScanCli).
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const run = promisify(execFile);
 const STEP = "- name: Verify that the tagged commit is on main";

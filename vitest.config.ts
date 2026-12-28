@@ -16,11 +16,11 @@ export default defineConfig({
       // file runs but is skipped), but excluding it so the file is never even looked at reflects the
       // intent "the default gate does not know this directory exists at all" exactly.
       "tests/component/**",
-      // The wall-clock budget in performance.test.ts is fundamentally incompatible with the v8
+      // The time budget in performance.test.ts is fundamentally incompatible with the v8
       // coverage instrumentation overhead — confirmed after repeated real failures in CI (coverage
       // job) (6567ms/5463ms etc., TASKS T36). The performance guard itself is still enforced on
       // every PR by the uninstrumented `test` job (plain `vitest run`) — removing it here is not
-      // "loosening the guard" but "measuring the guard with the right tool" (measuring a wall-clock
+      // "loosening the guard" but "measuring the guard with the right tool" (measuring a time
       // budget on an instrumented run was a wrong measurement to begin with).
       // (The budget value itself (BUDGET_MS) was also raised from 5s to 10s independently of
       // coverage — second adversarial review response, see the comment in tests/performance.test.ts.
@@ -30,7 +30,7 @@ export default defineConfig({
     // PGlite (in-process Postgres) startup has been observed to exceed the default 5000ms in
     // CI/shared-CPU environments (especially when overlapping with --coverage's v8 instrumentation
     // overhead) — raised to a generous 20 seconds. The 50k-row performance guard itself asserts its
-    // own BUDGET_MS (10 seconds) directly inside the test, independent of this value.
+    // own BUDGET_MS (10 seconds of CPU time) directly inside the test, independent of this value.
     testTimeout: 20_000,
     // hookTimeout is set to the same value — PGlite startup (`createTestWarehouse()`) happens inside
     // a `beforeEach` **hook** in most suites, so hookTimeout (default 10 seconds) applies rather than
