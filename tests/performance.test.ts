@@ -1,7 +1,7 @@
 /**
  * Performance guard (TESTING.md §4 "performance guard"): loading 50,000 sales lines via ETL
- * plus computing reorder_suggestions (= buildReorderReport()) must take less than BUDGET_MS in
- * total (on PGlite). fixtures/loyverse/*.json are too small for this purpose, so a synthetic
+ * plus computing reorder_suggestions (= buildReorderReport()) must take less than BUDGET_MS of CPU
+ * time in total (on PGlite). fixtures/loyverse/*.json are too small for this purpose, so a synthetic
  * (in-memory) LoyverseClient used only here generates 50,000 receipt lines.
  */
 import { describe, expect, it } from "vitest";
@@ -19,12 +19,21 @@ const PRODUCT_COUNT = 50;
  * Locally this is always around ~2s (with plenty of headroom even generously), but on GitHub
  * Actions shared runners exceeding 5s due to noise was a repeatedly observed pattern, not an
  * occasional flake (measured while responding to the second adversarial review:
- * 5015/5042/5117/5165/5300/5392/5463/6567/6947ms — all of them also appeared in the plain
+ * 5015/5042/5117/5165/5300/5392/5463/6567/6947ms of wall clock — all of them also appeared in the plain
  * `test` job without `--coverage`, TASKS). 5000ms was too tight for the CI environment — raised
  * to 10s, a clear margin above the observed worst case (6947ms). It is still 5x the normal local
  * run (~2s), so a real O(n²)-type regression is still caught.
+ *
+ * The budget is compared with the CPU time of this process, not with the wall clock: on a busy
+ * runner the wall clock also counts the time this process waits for its turn, which says nothing
+ * about the code (with the process paused most of the time, the same code took 25s of wall clock).
+ * PGlite runs in this process and there is no network, so all the work measured is CPU work. CPU
+ * time covers all threads, so it is a little above the wall clock on an idle machine.
  */
 const BUDGET_MS = 10_000;
+
+/** Only stops a hang. The default limit would be a second, wall-clock budget on a busy runner. */
+const TEST_TIMEOUT_MS = 120_000;
 
 function makeSyntheticLoyverseClient(
   now: Date,
@@ -89,28 +98,35 @@ function makeSyntheticLoyverseClient(
 }
 
 describe("performance guard — 50,000 sales lines (TESTING §4)", () => {
-  it("ETL load + reorder_suggestions computation takes less than BUDGET_MS in total (on PGlite)", async () => {
-    const db = await createTestWarehouse();
-    const warehouse = createPgWarehouse(createPgliteConnectionProvider(db));
-    const clock = createFixedClock("2026-09-01T00:00:00.000Z");
-    const loyverseClient = makeSyntheticLoyverseClient(clock.now(), 50_000, 5000);
+  it(
+    "ETL load + reorder_suggestions computation takes less than BUDGET_MS of CPU time in total (on PGlite)",
+    async () => {
+      const db = await createTestWarehouse();
+      const warehouse = createPgWarehouse(createPgliteConnectionProvider(db));
+      const clock = createFixedClock("2026-09-01T00:00:00.000Z");
+      const loyverseClient = makeSyntheticLoyverseClient(clock.now(), 50_000, 5000);
 
-    const startedAt = Date.now();
-    const syncResult = await syncAll({ loyverseClient, warehouse, clock }, {});
-    const report = await buildReorderReport(
-      { warehouse, clock },
-      { businessTimezone: "Asia/Manila" },
-    );
-    const elapsedMs = Date.now() - startedAt;
+      const startedAt = Date.now();
+      const cpuStart = process.cpuUsage();
+      const syncResult = await syncAll({ loyverseClient, warehouse, clock }, {});
+      const report = await buildReorderReport(
+        { warehouse, clock },
+        { businessTimezone: "Asia/Manila" },
+      );
+      const cpu = process.cpuUsage(cpuStart);
+      const cpuMs = Math.round((cpu.user + cpu.system) / 1000);
+      const elapsedMs = Date.now() - startedAt;
 
-    expect(syncResult.ok).toBe(true);
-    expect(elapsedMs).toBeLessThan(BUDGET_MS);
+      expect(syncResult.ok).toBe(true);
+      expect(cpuMs, `CPU ${cpuMs}ms, wall clock ${elapsedMs}ms`).toBeLessThan(BUDGET_MS);
 
-    // Also verify that 50,000 rows were actually loaded so the performance figure stays meaningful.
-    const { rows } = await db.query<{ count: string }>(
-      "select count(*)::text as count from sales_lines",
-    );
-    expect(Number(rows[0]?.count)).toBe(50_000);
-    expect(report.stores.length).toBeGreaterThan(0);
-  });
+      // Also verify that 50,000 rows were actually loaded so the performance figure stays meaningful.
+      const { rows } = await db.query<{ count: string }>(
+        "select count(*)::text as count from sales_lines",
+      );
+      expect(Number(rows[0]?.count)).toBe(50_000);
+      expect(report.stores.length).toBeGreaterThan(0);
+    },
+    TEST_TIMEOUT_MS,
+  );
 });
