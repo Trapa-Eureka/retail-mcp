@@ -231,10 +231,22 @@ export function registerTools(server: McpServer, deps: RegisterToolsDeps): strin
         "Returns current stock and days of cover (SPEC §2) per store and item. below_days_cover " +
         "keeps items with fewer days of cover, plus items without sales history that are below " +
         "their low_stock_threshold.",
-      inputSchema: {
-        store_id: z.string().optional(),
-        below_days_cover: z.number().positive().optional(),
-      },
+      // Strict: an input such as sku or product must not be dropped silently, or the full list
+      // reads as the answer for that one item.
+      inputSchema: z.strictObject(
+        {
+          store_id: z.string().optional(),
+          below_days_cover: z.number().positive().optional(),
+        },
+        {
+          error: (issue) =>
+            issue.code === "unrecognized_keys"
+              ? `Unknown input: ${issue.keys.join(", ")}. inventory_status accepts only store_id ` +
+                "and below_days_cover. It cannot look up a single product: call it without that " +
+                "input and find the item by name or variant_id in the rows."
+              : undefined,
+        },
+      ),
     },
     (args) =>
       wrap(() =>

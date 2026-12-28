@@ -43,6 +43,7 @@ import type {
   ReorderReport,
   Warehouse,
 } from "../core/types.js";
+import { unknownStoreMessage } from "../core/unknownStore.js";
 import { syncAll, type SyncResource, type SyncResult } from "../etl/sync.js";
 
 // ── Common ──────────────────────────────────────────────────────────────
@@ -93,10 +94,7 @@ async function assertStoreExists(warehouse: Warehouse, storeId: string | undefin
   if (storeId === undefined) return;
   const stores = await warehouse.queryStores(storeId);
   if (stores.length === 0) {
-    throw new Error(
-      `Unknown store_id: "${storeId}". Check the registered store ids with the sync_status ` +
-        "tool or in the stores table.",
-    );
+    throw new Error(unknownStoreMessage(storeId, await warehouse.queryStores()));
   }
 }
 
