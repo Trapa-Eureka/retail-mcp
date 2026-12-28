@@ -2,7 +2,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ExcelJS from "exceljs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runConsolidatedScan, runFolderScan } from "../src/agent/folderScan.js";
 import { createTestWarehouse } from "../src/mocks/pglite.js";
 import { createPgWarehouse, createPgliteConnectionProvider } from "../src/adapters/pgWarehouse.js";
@@ -974,11 +974,25 @@ describe("runFolderScan — daily digest (DATA-003, TASKS T31)", () => {
       runId: "run-ambiguous",
     };
 
-    await expect(runFolderScan(deps, opts)).rejects.toThrow(/timed out/);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    // No runId given (the cron case): the generated one must still reach the person.
+    const { runId: _unused, ...generatedOpts } = opts;
+    await expect(runFolderScan(deps, generatedOpts)).rejects.toThrow(/timed out/);
+    const { rows: logged } = await db.query<{ run_id: string }>(
+      "select run_id from agent_send_log",
+    );
+    const runId = logged[0]!.run_id;
+    expect(errorSpy.mock.calls.join("\n")).toContain(`retail-mcp-scan --confirm --run-id=${runId}`);
+    expect(logSpy.mock.calls.join("\n")).toContain(
+      `{"event":"send_failed","runId":"${runId}","status":"unknown"`,
+    );
+    errorSpy.mockRestore();
+    logSpy.mockRestore();
 
     const { rows } = await db.query<{ status: string }>(
       "select status from agent_send_log where run_id = $1",
-      ["run-ambiguous"],
+      [runId],
     );
     // The 'sending' reservation row is updated to 'unknown' (no extra row — pgWarehouse.ts's
     // logAgentSendOn must treat "unknown" as an update target just like "sent"/"failed").

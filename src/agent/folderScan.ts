@@ -73,6 +73,8 @@ import {
 import { createResendEmailProvider } from "../adapters/resendProvider.js";
 import { logStructured } from "../adapters/structuredLog.js";
 import { DEFAULT_FAILURE_STATE_PATH, notifyScanFailure } from "./scanFailureNotice.js";
+import { reportSendFailure } from "./sendFailureReport.js";
+import { createProviderFor } from "./sendProvider.js";
 import { enforceSameRunRetryPolicy } from "./sendRetryGate.js";
 import { createSystemClock } from "../adapters/systemClock.js";
 import {
@@ -1021,6 +1023,7 @@ async function scanFolder(
   });
   progress.reportStarted = true;
 
+  let accepted = false;
   try {
     const sendResult = await deps.notificationProvider.send({
       to: recipient,
@@ -1031,6 +1034,7 @@ async function scanFolder(
       // duplicate is actually sent.
       idempotencyKey: runId,
     });
+    accepted = true;
     await deps.warehouse.logAgentSend({
       runId,
       sentAt: now,
@@ -1059,6 +1063,14 @@ async function scanFolder(
       scmStatus,
     };
   } catch (err) {
+    // Before the log write below: it can fail too (database down), and the run_id must survive.
+    reportSendFailure({
+      command: "retail-mcp-scan",
+      runId,
+      accepted,
+      ambiguous: isAmbiguousSendError(err),
+      dedupeTtlMs: deps.notificationProvider.dedupeTtlMs,
+    });
     await deps.warehouse.logAgentSend({
       runId,
       sentAt: now,
@@ -1234,19 +1246,6 @@ function parseCsvMode(): "branch" | "consolidated" {
     );
   }
   return raw;
-}
-
-/**
- * The real provider (which demands RESEND_API_KEY/MAIL_FROM) is built only when this run can
- * actually send (guardrail 1), so that a preview works before sending is set up. A live run still
- * fails before scanning if the settings are missing.
- */
-function createProviderFor(sendMode: "dry_run" | "live", confirm: boolean): NotificationProvider {
-  if (sendMode === "live" && confirm) return createResendEmailProvider();
-  return {
-    channel: "email",
-    send: () => Promise.reject(new Error("Sending is disabled in a preview (dry-run) run.")),
-  };
 }
 
 /** Kept next to the data directory rather than in the database, which may be what failed. */

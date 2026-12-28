@@ -347,6 +347,67 @@ describe("reorder agent (agent/reorder.ts)", () => {
     });
   });
 
+  describe("a failed send shows its run_id", () => {
+    const opts = {
+      businessTimezone: BUSINESS_TIMEZONE,
+      sendMode: "live" as const,
+      confirm: true,
+      recipient: "owner@example.com",
+    };
+
+    async function loggedRunId(): Promise<string> {
+      const { rows } = await db.query<{ run_id: string }>("select run_id from agent_send_log");
+      return rows[0]!.run_id;
+    }
+
+    function printedErrors(): string {
+      return vi.mocked(console.error).mock.calls.join("\n");
+    }
+
+    it.each([
+      ["failed", "Error"],
+      ["unknown", "AmbiguousSendError"],
+    ])("%s: on screen and in the structured log, ready to retry", async (status, errorName) => {
+      await seedSalesAndStock(warehouse);
+      const notificationProvider = {
+        channel: "email" as const,
+        dedupeTtlMs: 24 * 60 * 60 * 1000,
+        send: () => Promise.reject(Object.assign(new Error("boom"), { name: errorName })),
+      };
+
+      await expect(runReorderAgent(makeDeps({ notificationProvider }), opts)).rejects.toThrow(
+        "boom",
+      );
+
+      const runId = await loggedRunId();
+      expect(printedErrors()).toContain(`retail-mcp-reorder --confirm --run-id=${runId}`);
+      expect(printedErrors().includes("within 23 hours")).toBe(status === "unknown");
+      expect(logSpy.mock.calls.join("\n")).toContain(
+        `{"event":"send_failed","runId":"${runId}","status":"${status}"`,
+      );
+    });
+
+    it("an accepted email whose result cannot be recorded is not offered for a re-send", async () => {
+      await seedSalesAndStock(warehouse);
+      const logAgentSend = warehouse.logAgentSend.bind(warehouse);
+      const broken: Warehouse = {
+        ...warehouse,
+        logAgentSend: (entry) =>
+          entry.status === "sending"
+            ? logAgentSend(entry)
+            : Promise.reject(new Error("database is gone")),
+      };
+
+      await expect(runReorderAgent(makeDeps({ warehouse: broken }), opts)).rejects.toThrow(
+        "database is gone",
+      );
+
+      expect(printedErrors()).toContain(`run_id=${await loggedRunId()}`);
+      expect(printedErrors()).toContain("Do not run it again");
+      expect(printedErrors()).not.toContain("--run-id=");
+    });
+  });
+
   describe("same run_id retry — provider dedupe TTL state machine (second adversarial review SR2-MAIL-003)", () => {
     // Computed relative to NOW_ISO (2026-09-01T09:00:00Z) — with fixed strings the inside/outside
     // TTL judgement would silently flip if NOW_ISO changed (same reason as folderScan.test.ts).

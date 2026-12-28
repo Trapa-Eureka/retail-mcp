@@ -76,6 +76,16 @@ describe("CLIs read .env from the run folder", () => {
     });
   }, 60_000);
 
+  // It applies without a confirmation step, so a connection string left in the file must not be
+  // enough (CLAUDE.md guardrail 5).
+  it("npm run migrate does not take DATABASE_URL from the file, and says so", async () => {
+    await writeFile(join(dir, ".env"), "DATABASE_URL=postgres://localhost:1/shop\n", "utf8");
+    await expect(runIn("scripts/migrate.ts")).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("npm run migrate does not read .env") as string,
+    });
+  }, 60_000);
+
   // An unreadable file (here: a symlink loop) proves each bin loads it, without touching DB or
   // network.
   it.each([
@@ -94,6 +104,49 @@ describe("CLIs read .env from the run folder", () => {
     },
     60_000,
   );
+});
+
+describe("retail-mcp-reorder CLI without a Resend key", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "retail-mcp-reorder-"));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  function reorder(env: Record<string, string>, ...args: string[]) {
+    return run(process.execPath, ["--import", TSX, resolve("src/agent/reorder.ts"), ...args], {
+      cwd: dir,
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        TMPDIR: dir,
+        BUSINESS_TIMEZONE: "Asia/Manila",
+        ...env,
+      },
+    });
+  }
+
+  it.each([
+    ["dry_run with --confirm", { SEND_MODE: "dry_run" }, ["--confirm"]],
+    ["live without --confirm", { SEND_MODE: "live" }, []],
+  ])(
+    "runs a preview: %s",
+    async (_label, env, args) => {
+      const { stdout } = await reorder(env, ...args);
+      expect(stdout).toContain("Reorder agent run complete");
+    },
+    60_000,
+  );
+
+  it("a real send (live + --confirm) still fails without the key", async () => {
+    await expect(reorder({ SEND_MODE: "live" }, "--confirm")).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("RESEND_API_KEY is not set") as string,
+    });
+  }, 60_000);
 });
 
 describe("retail-mcp-scan CLI without a Resend key", () => {

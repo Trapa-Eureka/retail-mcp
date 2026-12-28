@@ -150,7 +150,7 @@ The line holds the paths as they are today. Repeat a–b after changing how Node
 - **"… .lock is already in use by process …"** — two instances of the tool are running at the same time in the same folder. Wait for one to finish. If it keeps appearing even though the process has clearly died, confirm that retail-mcp is not running on any computer, then **only delete** the `.lock` file named in the message (do not edit or replace its contents).
 - **A "Folder scan failed" email** — no low stock report went out. Fix what the reason says (row numbers are the lines of your file) and the next run tries again.
 - **"no inventory file found (.csv/.xlsx)"** — check that there is a `.csv`/`.xlsx` file in the watch folder and that the folder path matches `CSV_WATCH_DIR` in `.env`.
-- **The email ends as "unknown whether it was sent (unknown)"** — the network dropped mid-response. Check in the Resend dashboard whether it actually went out; if not, re-run with that attempt's `run_id` passed as-is: `retail-mcp-scan --confirm --run-id=<that value>` (the failed run does not print it; it is recorded in the `agent_send_log` table). Resend prevents duplicate sends for the same run_id, but only **within 23 hours**. After that, the tool refuses and tells you to start a new run.
+- **The email ends as "unknown whether it was sent (unknown)"** — the network dropped mid-response. Check in the Resend dashboard whether it actually went out; if not, re-run with that attempt's `run_id` passed as-is: `retail-mcp-scan --confirm --run-id=<that value>` (the failed run prints it, and it is recorded in the `agent_send_log` table). Resend prevents duplicate sends for the same run_id, but only **within 23 hours**. After that, the tool refuses and tells you to start a new run.
 - **Upgrade**: `npm install -g @shiz_son/retail-mcp@latest`. Your data is kept as-is.
 - **Uninstall**: `npm uninstall -g @shiz_son/retail-mcp`. Settings (`.env`) and data (`.retail-mcp/`) remain, so delete the folder yourself if you no longer need them.
 
@@ -244,7 +244,7 @@ If you run `retail-mcp-scan`, `retail-mcp-reorder` or `retail-mcp` while the sch
 
 ### Loyverse POS Path (v0.1 — implemented, production deployment on hold until the pilot is confirmed)
 
-This path syncs sales and inventory from the POS API and sends reorder suggestion emails. `.env` needs `LOYVERSE_API_TOKEN`, `BUSINESS_TIMEZONE`, `RESEND_API_KEY`/`MAIL_FROM`/`REPORT_RECIPIENT`, and (for summary sentences) `ANTHROPIC_API_KEY`. The CSV path does not need an Anthropic key.
+This path syncs sales and inventory from the POS API and sends reorder suggestion emails. `.env` needs `LOYVERSE_API_TOKEN`, `BUSINESS_TIMEZONE`, `RESEND_API_KEY`/`MAIL_FROM`/`REPORT_RECIPIENT`, and (for summary sentences) `ANTHROPIC_API_KEY`. A preview (dry-run) does not need the Resend settings. The CSV path does not need an Anthropic key.
 
 1. Fill in `.env` → (if using an external DB) `retail-mcp-migrate --confirm` → `npm run smoke` (repository only, needs `DATABASE_URL`; always dry-run) to confirm that sync, queries, and the agent connect.
 2. For the first live send, switch to `SEND_MODE=live`, then have **a human run** `retail-mcp-reorder --sync --confirm` (repository: `npm run agent:reorder -- --sync --confirm`) once, confirm arrival, and only then register it with the scheduler.
@@ -306,7 +306,7 @@ With macOS `launchd` instead, save the file below as `~/Library/LaunchAgents/com
 
 **Backup/restore**: Embedded PGlite is plain files under `RETAIL_MCP_DATA_DIR` (default `.retail-mcp/data/`). Stop the process and copy the whole directory to back up; restore it to a new location and point the same environment variable at it to recover. For an external DB, use that service's managed backups.
 
-**Structured logs and exit codes**: `retail-mcp-scan`/`retail-mcp-reorder` write, separately from the human-readable completion line, one JSON line (`{event, runId, status, ...}`) to stdout per run. `0` on completion, `1` when aborted by an unhandled exception; `retail-mcp-scan` also returns `1` when the receipts (SCM) file could not be processed or (HQ mode) a branch file failed to load. The MCP server does not write this log because its stdout is reserved for the protocol.
+**Structured logs and exit codes**: `retail-mcp-scan`/`retail-mcp-reorder` write, separately from the human-readable completion line, one JSON line (`{event, runId, status, ...}`) to stdout per run. A run whose send fails writes a `send_failed` line instead, and prints the `run_id` with what to do next. `0` on completion, `1` when aborted by an unhandled exception; `retail-mcp-scan` also returns `1` when the receipts (SCM) file could not be processed or (HQ mode) a branch file failed to load. The MCP server does not write this log because its stdout is reserved for the protocol.
 
 **Permission separation**: The five query tools are read-only; `sync_now` (`SYNC_TOOL_ENABLED`) and `explore_sql` (`EXPLORE_SQL_ENABLED`) are disabled by default. `explore_sql` is guarded by a function blocklist + `BEGIN READ ONLY`, but blocking side effects such as advisory locks requires a dedicated DB role, and since role separation is impossible in embedded PGlite it can be enabled there only by explicitly setting `EXPLORE_SQL_ALLOW_PGLITE=true`.
 
