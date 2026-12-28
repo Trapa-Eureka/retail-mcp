@@ -567,6 +567,34 @@ describe("runFolderScan — SCM receipts absorption + stock consistency verifica
     }
   });
 
+  it.each([
+    ["a rejected row", "2026-09-01,inbound,SKU-CHIPS,Chips,0", /ledger row 4: /],
+    ["a wrong column count", "2026-09-01,inbound", /on line 4$/],
+  ])("an SCM error gives the file's line number: %s", async (_name, badRow, line) => {
+    const { warehouse } = await makeWarehouse();
+    await writeFile(join(watchDir, "inventory.csv"), HAPPY_CSV, "utf8");
+    // The first row's quoted CRLF puts the bad row on line 4.
+    await writeFile(
+      join(scmReceiptsDir, "receipts.csv"),
+      `date,type,sku,product,qty\r\n2026-09-01,inbound,SKU-CHIPS,"Potato\r\nchips",1\r\n${badRow}\r\n`,
+      "utf8",
+    );
+
+    const result = await runFolderScan(
+      {
+        warehouse,
+        clock: createFixedClock(NOW_ISO),
+        notificationProvider: createMockNotificationProvider(),
+      },
+      { watchDir, snapshotDir, scmReceiptsDir, scmReceiptsStoreId: "Main Store" },
+    );
+
+    expect(result.scmStatus).toMatchObject({
+      kind: "failed",
+      error: expect.stringMatching(line) as string,
+    });
+  });
+
   it("even if SCM file parsing fails, the low-stock alert decision continues (isolation)", async () => {
     const { warehouse } = await makeWarehouse();
     await writeFile(join(watchDir, "inventory.csv"), HAPPY_CSV, "utf8");

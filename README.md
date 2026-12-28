@@ -111,21 +111,27 @@ cron (macOS/Linux) can run the scan for you. cron knows very few folders (`PATH`
 env -i HOME="$HOME" PATH=/usr/bin:/bin /bin/sh -c "cd ~/retail-mcp && \"$(command -v node)\" \"$(command -v retail-mcp-scan)\""
 ```
 
-**b. Print your cron line.** This example runs every morning at 7:
+**b. Register it.** This example runs every morning at 7. Copy the whole block, paste it into the terminal and press Enter. No editor opens.
 
 ```bash
-echo "0 7 * * * cd ~/retail-mcp && \"$(command -v node)\" \"$(command -v retail-mcp-scan)\" --confirm >> ~/retail-mcp/scan.log 2>&1"
+NODE="$(command -v node)" && CMD="$(command -v retail-mcp-scan)" &&
+{ OLD="$(crontab -l 2>&1)" || case "$OLD" in *"no crontab"*) OLD="" ;; *) echo "$OLD"; false ;; esac; } &&
+{ [ -z "$OLD" ] || printf '%s\n' "$OLD" | grep -a -v 'cd ~/retail-mcp && .*retail-mcp-scan.*--confirm'
+  echo "0 7 * * * cd ~/retail-mcp && \"$NODE\" \"$CMD\" --confirm >> ~/retail-mcp/scan.log 2>&1"; } |
+crontab - && crontab -l || echo "NOT registered. Run this in the terminal where retail-mcp-scan works."
 ```
 
-Copy the whole printed line. If it contains `""`, a command was not found: do not use it.
+It ends by listing everything that is registered; your other cron jobs stay as they are. Running it again replaces every scan line of `~/retail-mcp` (including ones you added by hand or commented out) with this one, so there is never a duplicate. To change the time, edit `0 7` (minute, then hour) and run it again. If you use a folder other than `~/retail-mcp`, change it everywhere in the block and in the removal command.
 
-**c. Register it.** Run the command below, paste the line at the end of the file (`-w` keeps the editor from breaking it in two), then press `Ctrl+O`, `Enter`, `Ctrl+X` to save and close. `crontab -l` shows what is registered.
+**To stop the daily run**, remove that line. Other cron jobs stay:
 
 ```bash
-EDITOR="nano -w" crontab -e
+{ OLD="$(crontab -l 2>&1)" || { echo "$OLD"; false; }; } &&
+printf '%s\n' "$OLD" | grep -a -v 'cd ~/retail-mcp && .*retail-mcp-scan.*--confirm' | crontab - &&
+echo "Removed. Still registered:" && crontab -l
 ```
 
-The line holds the paths as they are today. Repeat a–c after changing how Node.js is installed (for example switching versions with nvm). Do not use this line if Node.js was installed with Volta, fnm, asdf or mise, even when step a succeeds: their paths may not work in a scheduled run. Install Node.js from https://nodejs.org instead. On macOS, keep the folders out of Desktop, Documents and Downloads, which cron may not be allowed to read.
+The line holds the paths as they are today. Repeat a–b after changing how Node.js is installed (for example switching versions with nvm). Do not use this line if Node.js was installed with Volta, fnm, asdf or mise, even when step a succeeds: their paths may not work in a scheduled run. Install Node.js from https://nodejs.org instead. On macOS, keep the folders out of Desktop, Documents and Downloads, which cron may not be allowed to read.
 
 - `cd ~/retail-mcp` matters — it must run in the folder set up in step 2 to use the same settings and data.
 - If the file has not changed, the same alert is not sent again within 22 hours. A daily run therefore sends **one alert per day** even when the file stays the same, so that you can tell when it has "silently stopped". (If one day's run is delayed by more than 2 hours, for example because the computer was asleep, the next on-time run may skip that day.)
@@ -244,10 +250,22 @@ This path syncs sales and inventory from the POS API and sends reorder suggestio
 2. For the first live send, switch to `SEND_MODE=live`, then have **a human run** `retail-mcp-reorder --sync --confirm` (repository: `npm run agent:reorder -- --sync --confirm`) once, confirm arrival, and only then register it with the scheduler.
 3. Check before sending: that `BUSINESS_TIMEZONE` is the store's actual timezone (the basis for all period calculations; DB storage is UTC), and that each `last_synced_at` from `sync_status` is recent (stale threshold 24 hours; `STALE_THRESHOLD_HOURS` changes it for the MCP query tools only, not for `retail-mcp-reorder`).
 
-To run it every Monday at 07:00, register the line printed by this command with `EDITOR="nano -w" crontab -e` (cron cannot find `node` by name, hence the full paths — see step 6 above):
+To run it every Monday at 07:00, run this in the terminal where `retail-mcp-reorder` works. It keeps your other cron jobs and never adds a second reorder line (cron cannot find `node` by name, hence the full paths — see step 6 above):
 
 ```bash
-echo "0 7 * * 1 cd ~/retail-mcp && \"$(command -v node)\" \"$(command -v retail-mcp-reorder)\" --sync --confirm >> ~/retail-mcp/reorder.log 2>&1"
+NODE="$(command -v node)" && CMD="$(command -v retail-mcp-reorder)" &&
+{ OLD="$(crontab -l 2>&1)" || case "$OLD" in *"no crontab"*) OLD="" ;; *) echo "$OLD"; false ;; esac; } &&
+{ [ -z "$OLD" ] || printf '%s\n' "$OLD" | grep -a -v 'cd ~/retail-mcp && .*retail-mcp-reorder.*--confirm'
+  echo "0 7 * * 1 cd ~/retail-mcp && \"$NODE\" \"$CMD\" --sync --confirm >> ~/retail-mcp/reorder.log 2>&1"; } |
+crontab - && crontab -l || echo "NOT registered. Run this in the terminal where retail-mcp-reorder works."
+```
+
+To remove it:
+
+```bash
+{ OLD="$(crontab -l 2>&1)" || { echo "$OLD"; false; }; } &&
+printf '%s\n' "$OLD" | grep -a -v 'cd ~/retail-mcp && .*retail-mcp-reorder.*--confirm' | crontab - &&
+echo "Removed. Still registered:" && crontab -l
 ```
 
 With macOS `launchd` instead, save the file below as `~/Library/LaunchAgents/com.retail-mcp.reorder.plist`, replace the two `/full/path/to/...` parts with what `command -v node` and `command -v retail-mcp-reorder` print, and register it with `launchctl load ~/Library/LaunchAgents/com.retail-mcp.reorder.plist`. The command must go through `/bin/sh -c`, and `&` and `>` are written `&amp;` and `&gt;` in this file.

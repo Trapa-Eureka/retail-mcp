@@ -6,6 +6,15 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 
 ## [Unreleased]
 
+### Changed
+
+- The README registers the daily scan and the weekly reorder run in cron with one command each, without opening an editor, and gives a command to remove them. Other cron jobs are kept, and registering again replaces the line instead of adding another.
+
+### Fixed
+
+- Errors in an SCM receipts CSV give the line of the file, not the position of the data row (the first data row is line 2, not row 1).
+- CSV format errors (wrong column count, bad or unclosed quote) no longer give a line number that is too high when a quoted value contains a CRLF line break.
+
 ## [0.3.0] - 2026-12-28
 
 Mostly fixes, but **check your files before upgrading**: sales period and receipt dates must now be written year first, and all running retail-mcp processes must be stopped. The commands now also read the settings file, so a scheduled run can start sending real email (all three explained below).

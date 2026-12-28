@@ -27,7 +27,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, stat, utimes } from "node:fs/promises";
 import path from "node:path";
-import { parse as parseCsvText } from "csv-parse/sync";
 import { parseNamedArg } from "../core/cliArgs.js";
 import {
   applyPackRounding,
@@ -68,6 +67,7 @@ import { isMainModule } from "../adapters/mainModule.js";
 import {
   decodeFileBytes,
   parseInventoryFile,
+  readCsvRows,
   type ParsedCsvExcelFile,
 } from "../adapters/csvExcelParser.js";
 import { createResendEmailProvider } from "../adapters/resendProvider.js";
@@ -443,12 +443,8 @@ async function ingestScmReceipts(
     await assertFileSizeWithinLimit(file);
     const bytes = await readFile(file);
     const { text } = decodeFileBytes(bytes);
-    const rawRows = parseCsvText<unknown>(text, {
-      columns: true,
-      skip_empty_lines: true,
-      trim: true,
-    });
-    const receipts = mapScmRowsToPurchaseReceipts(rawRows, storeId);
+    const { rows, rowNumbers } = readCsvRows(text);
+    const receipts = mapScmRowsToPurchaseReceipts(rows, storeId, undefined, rowNumbers);
     await warehouse.upsertPurchaseReceipts(receipts);
     return {
       receipts,

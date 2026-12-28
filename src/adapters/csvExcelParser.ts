@@ -20,7 +20,7 @@
  *   rather than in T15.
  */
 import { readFile } from "node:fs/promises";
-import { parse as parseCsvText } from "csv-parse/sync";
+import { CsvError, parse as parseCsvText } from "csv-parse/sync";
 import ExcelJS from "exceljs";
 import { parseCsvRow, salesHistoryModeOf, type CsvRow } from "../core/csvSchema.js";
 import type { InventoryRow, ProductRow, SalesPeriodAggRow, StoreRow } from "../core/types.js";
@@ -243,8 +243,6 @@ function isBlankRow(raw: unknown): boolean {
 
 // ── File reading (CSV/XLSX) ─────────────────────────────────────────────────
 
-/** Check the file size before parsing (SEC-003, TASKS T32) — the content is loaded into memory
- * only once this passes. */
 /**
  * The line each record starts on in the file. `csv-parse`'s own `info.lines` cannot be used: it
  * is the last line of a record and counts a CRLF inside quotes twice. Its byte offsets are exact,
@@ -271,6 +269,52 @@ function recordStartLines(text: string, headerEnd: number, recordEnds: number[])
   });
 }
 
+/**
+ * `csv-parse` with the line of an error it raises itself (wrong column count, quotes) corrected:
+ * it counts a CRLF inside quotes as two lines. Parsing the same text with LF endings gives the
+ * number of the file. Only the message comes from that second parse; no data does.
+ */
+function parseCsvRecordsOf(
+  text: string,
+  extra: { columns?: true; to?: number },
+): { record: unknown; info: { bytes: number } }[] {
+  const options = { skip_empty_lines: true, trim: true, info: true, ...extra } as const;
+  try {
+    return parseCsvText(text, options) as unknown as ReturnType<typeof parseCsvRecordsOf>;
+  } catch (err) {
+    try {
+      parseCsvText(text.replace(/\r\n/g, "\n"), options);
+    } catch (lfErr) {
+      // Same kind of error on the same record, so that files with mixed endings keep the original.
+      if (
+        lfErr instanceof CsvError &&
+        err instanceof CsvError &&
+        lfErr.code === err.code &&
+        lfErr["records"] === err["records"]
+      ) {
+        throw lfErr;
+      }
+    }
+    throw err;
+  }
+}
+
+/** Rows of a CSV with a header line, and the line of the file each row starts on. */
+export function readCsvRows(text: string): { rows: unknown[]; rowNumbers: number[] } {
+  const records = parseCsvRecordsOf(text, { columns: true });
+  const header = parseCsvRecordsOf(text, { to: 1 });
+  return {
+    rows: records.map((r) => r.record),
+    rowNumbers: recordStartLines(
+      text,
+      header[0]?.info.bytes ?? 0,
+      records.map((r) => r.info.bytes),
+    ),
+  };
+}
+
+/** Check the file size before parsing (SEC-003, TASKS T32) — the content is loaded into memory
+ * only once this passes. */
 async function parseCsvFile(
   filePath: string,
   now: Date,
@@ -280,26 +324,17 @@ async function parseCsvFile(
   const bytes = await readFile(filePath);
   const { text } = decodeFileBytes(bytes);
 
-  let records: { record: unknown; info: { bytes: number } }[];
-  let headerEnd: number;
+  let parsed: ReturnType<typeof readCsvRows>;
   try {
-    const base = { skip_empty_lines: true, trim: true, info: true } as const;
-    records = parseCsvText(text, { ...base, columns: true }) as unknown as typeof records;
-    const header = parseCsvText(text, { ...base, to: 1 }) as unknown as typeof records;
-    headerEnd = header[0]?.info.bytes ?? 0;
+    parsed = readCsvRows(text);
   } catch (err) {
     throw new Error(
       `Could not parse the CSV format (${filePath}): ${err instanceof Error ? err.message : String(err)}`,
       { cause: err },
     );
   }
-  assertRowCountWithinLimit(records.length, filePath);
-  const rawRows = records.map((r) => r.record);
-  const rowNumbers = recordStartLines(
-    text,
-    headerEnd,
-    records.map((r) => r.info.bytes),
-  );
+  const { rows: rawRows, rowNumbers } = parsed;
+  assertRowCountWithinLimit(rawRows.length, filePath);
   rawRows.forEach((raw, i) => {
     if (typeof raw !== "object" || raw === null) return;
     for (const [column, value] of Object.entries(raw as Record<string, unknown>)) {

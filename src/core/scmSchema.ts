@@ -120,12 +120,14 @@ export function parseScmReceiptRow(raw: unknown): ScmReceiptRow {
  * Loyverse/CSV channel, and loading the SCM sheet's outbound rows through a separate pipeline
  * would double-count the same sales (SPEC §13 "scope decision"). `storeId` is passed
  * explicitly by the caller because the sheet itself does not say which store this ledger
- * belongs to (single-business sheet assumed).
+ * belongs to (single-business sheet assumed). `rowNumbers` holds the file line of each raw row
+ * for error messages (default: header on line 1, no gaps).
  */
 export function mapScmRowsToPurchaseReceipts(
   rawRows: unknown[],
   storeId: string,
   defaultCurrency = "KRW",
+  rowNumbers: number[] = [],
 ): PurchaseReceiptRow[] {
   const receipts: PurchaseReceiptRow[] = [];
   rawRows.forEach((raw, idx) => {
@@ -134,7 +136,7 @@ export function mapScmRowsToPurchaseReceipts(
       row = parseScmReceiptRow(raw);
     } catch (err) {
       throw new Error(
-        `Failed to process SCM inbound/outbound ledger row ${idx + 1}: ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to process SCM inbound/outbound ledger row ${rowNumbers[idx] ?? idx + 2}: ${err instanceof Error ? err.message : String(err)}`,
         { cause: err },
       );
     }
