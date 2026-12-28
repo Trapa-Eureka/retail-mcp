@@ -1,10 +1,11 @@
 /**
  * Performance guard (TESTING.md §4 "performance guard"): loading 50,000 sales lines via ETL
  * plus computing reorder_suggestions (= buildReorderReport()) must take less than BUDGET_MS of CPU
- * time in total (on PGlite). fixtures/loyverse/*.json are too small for this purpose, so a synthetic
+ * time in total (on PGlite; more on a slow machine, see budgetFor()). fixtures/loyverse/*.json are too small for this purpose, so a synthetic
  * (in-memory) LoyverseClient used only here generates 50,000 receipt lines.
  */
 import { describe, expect, it } from "vitest";
+import type { PGlite } from "@electric-sql/pglite";
 import { createTestWarehouse } from "../src/mocks/pglite.js";
 import { createPgWarehouse, createPgliteConnectionProvider } from "../src/adapters/pgWarehouse.js";
 import { createFixedClock } from "../src/mocks/fixedClock.js";
@@ -31,6 +32,48 @@ const PRODUCT_COUNT = 50;
  * time covers all threads, so it is a little above the wall clock on an idle machine.
  */
 const BUDGET_MS = 10_000;
+
+/**
+ * CPU time still depends on how fast the CPU is, and a virtual machine may also count time its host
+ * gave to others. The macos-latest runner took about 10 times as long as a local run for the whole
+ * suite (687s, 2026-12-28, both one file at a time), which would put this healthy test (1.2s locally)
+ * above 10s. So the code under test may take BUDGET_MS, or REFERENCE_FACTOR times a fixed amount of
+ * work measured on the same machine right before and after it (the lower of the two), whichever is
+ * more. The reference uses no code from src/, so slower code does not raise its own budget. The code
+ * takes about 5 times the reference (5.0 to 5.5 on an idle machine, with five runs at once and with
+ * the JS optimizer off), so 20 leaves room for 4 times that; where BUDGET_MS applies the room is
+ * larger (about 8 times locally).
+ */
+const REFERENCE_FACTOR = 20;
+
+function budgetFor(referenceMs: number): number {
+  return Math.max(BUDGET_MS, REFERENCE_FACTOR * referenceMs);
+}
+
+async function cpuTime(work: () => Promise<void>): Promise<number> {
+  const start = process.cpuUsage();
+  await work();
+  const used = process.cpuUsage(start);
+  return Math.round((used.user + used.system) / 1000);
+}
+
+/** Fixed work of the same kind as the ETL: JSON in JS, then parsing, inserting and grouping in PGlite. */
+async function referenceWork(db: PGlite): Promise<void> {
+  await db.exec("create temp table reference_work (id int primary key, sku text, qty numeric)");
+  for (let batch = 0; batch < 50; batch++) {
+    const rows = Array.from({ length: 2000 }, (_, i) => ({
+      id: batch * 2000 + i,
+      sku: `SKU-${i % PRODUCT_COUNT}`,
+      qty: 1,
+    }));
+    await db.query(
+      "insert into reference_work select * from jsonb_to_recordset($1::jsonb) as r(id int, sku text, qty numeric)",
+      [JSON.stringify(rows)],
+    );
+  }
+  await db.query("select sku, sum(qty) from reference_work group by sku");
+  await db.exec("drop table reference_work");
+}
 
 /** Only stops a hang. The default limit would be a second, wall-clock budget on a busy runner. */
 const TEST_TIMEOUT_MS = 120_000;
@@ -98,6 +141,14 @@ function makeSyntheticLoyverseClient(
 }
 
 describe("performance guard — 50,000 sales lines (TESTING §4)", () => {
+  it("raises the budget on a slow machine only, and not enough to hide a regression there", () => {
+    const [codeMs, referenceMs] = [1240, 250]; // Measured locally.
+    expect(budgetFor(referenceMs)).toBe(BUDGET_MS);
+    expect(codeMs * 10).toBeGreaterThan(BUDGET_MS);
+    expect(codeMs * 10).toBeLessThan(budgetFor(referenceMs * 10));
+    expect(codeMs * 10 * 5).toBeGreaterThan(budgetFor(referenceMs * 10));
+  });
+
   it(
     "ETL load + reorder_suggestions computation takes less than BUDGET_MS of CPU time in total (on PGlite)",
     async () => {
@@ -106,26 +157,32 @@ describe("performance guard — 50,000 sales lines (TESTING §4)", () => {
       const clock = createFixedClock("2026-09-01T00:00:00.000Z");
       const loyverseClient = makeSyntheticLoyverseClient(clock.now(), 50_000, 5000);
 
+      await referenceWork(db); // Not measured: the first run also compiles PGlite.
+      const referenceBefore = await cpuTime(() => referenceWork(db));
       const startedAt = Date.now();
-      const cpuStart = process.cpuUsage();
-      const syncResult = await syncAll({ loyverseClient, warehouse, clock }, {});
-      const report = await buildReorderReport(
-        { warehouse, clock },
-        { businessTimezone: "Asia/Manila" },
-      );
-      const cpu = process.cpuUsage(cpuStart);
-      const cpuMs = Math.round((cpu.user + cpu.system) / 1000);
+      let syncResult: Awaited<ReturnType<typeof syncAll>> | undefined;
+      let report: Awaited<ReturnType<typeof buildReorderReport>> | undefined;
+      const cpuMs = await cpuTime(async () => {
+        syncResult = await syncAll({ loyverseClient, warehouse, clock }, {});
+        report = await buildReorderReport(
+          { warehouse, clock },
+          { businessTimezone: "Asia/Manila" },
+        );
+      });
       const elapsedMs = Date.now() - startedAt;
+      const referenceAfter = await cpuTime(() => referenceWork(db));
+      const budgetMs = budgetFor(Math.min(referenceBefore, referenceAfter));
+      const measured = `CPU ${cpuMs}ms, budget ${budgetMs}ms, reference ${referenceBefore}/${referenceAfter}ms, wall clock ${elapsedMs}ms`;
 
-      expect(syncResult.ok).toBe(true);
-      expect(cpuMs, `CPU ${cpuMs}ms, wall clock ${elapsedMs}ms`).toBeLessThan(BUDGET_MS);
+      expect(syncResult?.ok).toBe(true);
+      expect(cpuMs, measured).toBeLessThan(budgetMs);
 
       // Also verify that 50,000 rows were actually loaded so the performance figure stays meaningful.
       const { rows } = await db.query<{ count: string }>(
         "select count(*)::text as count from sales_lines",
       );
       expect(Number(rows[0]?.count)).toBe(50_000);
-      expect(report.stores.length).toBeGreaterThan(0);
+      expect(report?.stores.length).toBeGreaterThan(0);
     },
     TEST_TIMEOUT_MS,
   );
