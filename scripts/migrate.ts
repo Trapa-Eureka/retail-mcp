@@ -12,6 +12,8 @@
  * hard-coded separately in two files, someone would fix one and forget the other).
  *
  * Runs against a production DATABASE_URL are done by humans only (CLAUDE.md guardrail 5).
+ * For the same reason this script does not read `.env`: it applies without a confirmation step,
+ * so a connection string left in that file must not be enough to change a database.
  *
  * The runner core logic (loadMigrations/runMigrations/executor) lives in
  * `src/adapters/migrationRunner.ts` (T14 — moved when production code needed it too). This file
@@ -45,7 +47,9 @@ async function main(): Promise<void> {
   const databaseUrl = process.env["DATABASE_URL"];
   if (!databaseUrl) {
     throw new Error(
-      "DATABASE_URL is not set. Add the Postgres connection string issued by Neon/Supabase to .env.",
+      "DATABASE_URL is not set. Set the Postgres connection string issued by Neon/Supabase in the " +
+        "shell for this command (npm run migrate does not read .env). To preview the value in " +
+        ".env first, run `npm run build`, then `node dist/cli/migrate.js` (dry-run by default).",
     );
   }
 

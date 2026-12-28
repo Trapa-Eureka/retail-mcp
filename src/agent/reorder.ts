@@ -43,7 +43,6 @@ import { createLazyClaudeSummarizer } from "../adapters/claudeSummarizer.js";
 import { createLoyverseClientFromEnv } from "../adapters/loyverseClient.js";
 import { runCli } from "../adapters/loadEnvFile.js";
 import { isMainModule } from "../adapters/mainModule.js";
-import { createResendEmailProvider } from "../adapters/resendProvider.js";
 import { logStructured } from "../adapters/structuredLog.js";
 import { createSystemClock } from "../adapters/systemClock.js";
 import {
@@ -52,6 +51,8 @@ import {
 } from "../adapters/warehouseFactory.js";
 import { unknownStoreMessage } from "../core/unknownStore.js";
 import { syncAll } from "../etl/sync.js";
+import { reportSendFailure } from "./sendFailureReport.js";
+import { createProviderFor } from "./sendProvider.js";
 import { enforceSameRunRetryPolicy } from "./sendRetryGate.js";
 
 // ── Report assembly (deterministic, reused by T9) ─────────────────────────
@@ -423,6 +424,7 @@ export async function runReorderAgent(
     errorCode: null,
   });
 
+  let accepted = false;
   try {
     const result = await deps.notificationProvider.send({
       to: recipient,
@@ -433,6 +435,7 @@ export async function runReorderAgent(
       // with the same runId does not cause a duplicate send (see resendProvider.ts docs).
       idempotencyKey: runId,
     });
+    accepted = true;
     await deps.warehouse.logAgentSend({
       runId,
       sentAt: deps.clock.now(),
@@ -455,6 +458,14 @@ export async function runReorderAgent(
       messageId: result.messageId,
     };
   } catch (err) {
+    // Before the log write below: it can fail too (database down), and the run_id must survive.
+    reportSendFailure({
+      command: "retail-mcp-reorder",
+      runId,
+      accepted,
+      ambiguous: isAmbiguousSendError(err),
+      dedupeTtlMs: deps.notificationProvider.dedupeTtlMs,
+    });
     await deps.warehouse.logAgentSend({
       runId,
       sentAt: deps.clock.now(),
@@ -530,7 +541,7 @@ async function main(): Promise<void> {
       {
         warehouse,
         clock,
-        notificationProvider: createResendEmailProvider(),
+        notificationProvider: createProviderFor(sendMode, confirm),
         summarizer: createLazyClaudeSummarizer(),
       },
       {

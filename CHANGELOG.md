@@ -16,6 +16,9 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 - `inventory_status` rejects inputs it does not have (for example `sku` or `product`) with an error that names the accepted ones. It used to ignore them and return every item.
 - Errors in an SCM receipts CSV give the line of the file, not the position of the data row (the first data row is line 2, not row 1).
 - CSV format errors (wrong column count, bad or unclosed quote) no longer give a line number that is too high when a quoted value contains a CRLF line break.
+- A run whose email send fails prints its `run_id` with how to retry, and writes a `send_failed` log line. The id used to be only in the `agent_send_log` table.
+- A `retail-mcp-reorder` preview (dry-run) no longer requires `RESEND_API_KEY`/`MAIL_FROM`.
+- Repository only: the `npm run migrate` error for a missing `DATABASE_URL` no longer says to add it to `.env`, which that script does not read.
 
 ## [0.3.0] - 2026-12-28
 
