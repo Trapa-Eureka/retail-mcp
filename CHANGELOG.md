@@ -12,6 +12,8 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 
 ### Fixed
 
+- The error for an unknown `store_id` lists the registered store ids. It used to point to `sync_status`, which does not return them.
+- `inventory_status` rejects inputs it does not have (for example `sku` or `product`) with an error that names the accepted ones. It used to ignore them and return every item.
 - Errors in an SCM receipts CSV give the line of the file, not the position of the data row (the first data row is line 2, not row 1).
 - CSV format errors (wrong column count, bad or unclosed quote) no longer give a line number that is too high when a quoted value contains a CRLF line break.
 

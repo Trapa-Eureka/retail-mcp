@@ -140,6 +140,37 @@ describe("MCP e2e — sync_now → sell_through → reorder_suggestions (T10)", 
     expect(result.isError).toBe(true);
     const text = (result.content as { type: string; text?: string }[])[0]?.text ?? "";
     expect(text).toMatch(/Unknown store_id/);
+    // The message itself gives the ids: sync_status does not return them.
+    expect(text).toContain('Registered store ids: "store_main", "store_makati".');
+    expect(text).not.toContain("sync_status");
+
+    await client.close();
+  });
+
+  it("inventory_status rejects inputs it does not have instead of returning every item", async () => {
+    const { client } = await setupServer();
+    await client.callTool({ name: "sync_now", arguments: {} });
+
+    const result = await client.callTool({
+      name: "inventory_status",
+      arguments: { sku: "NOPE", product: "Nothing" },
+    });
+    expect(result.isError).toBe(true);
+    const text = (result.content as { type: string; text?: string }[])[0]?.text ?? "";
+    expect(text).toContain("Unknown input: sku, product.");
+    expect(text).toContain("store_id and below_days_cover");
+
+    // The accepted inputs still work and are still listed for clients.
+    const accepted = structuredOf<{ rows: unknown[] }>(
+      await client.callTool({
+        name: "inventory_status",
+        arguments: { store_id: "store_main", below_days_cover: 1000 },
+      }),
+    );
+    expect(accepted.rows.length).toBeGreaterThan(0);
+    const { tools } = await client.listTools();
+    const schema = tools.find((t) => t.name === "inventory_status")?.inputSchema;
+    expect(Object.keys(schema?.properties ?? {})).toEqual(["store_id", "below_days_cover"]);
 
     await client.close();
   });

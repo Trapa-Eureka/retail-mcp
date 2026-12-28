@@ -50,6 +50,7 @@ import {
   createWarehouseFromEnv,
   ensureNetworkMigrationsApplied,
 } from "../adapters/warehouseFactory.js";
+import { unknownStoreMessage } from "../core/unknownStore.js";
 import { syncAll } from "../etl/sync.js";
 import { enforceSameRunRetryPolicy } from "./sendRetryGate.js";
 
@@ -107,10 +108,7 @@ export async function buildReorderReport(
 
   const stores = await deps.warehouse.queryStores(opts.storeId);
   if (opts.storeId !== undefined && stores.length === 0) {
-    throw new Error(
-      `Unknown store_id: "${opts.storeId}". Check the registered store ids with the ` +
-        "sync_status tool or in the stores table.",
-    );
+    throw new Error(unknownStoreMessage(opts.storeId, await deps.warehouse.queryStores()));
   }
   const storeNameById = new Map(stores.map((s) => [s.id, s.name]));
 

@@ -110,7 +110,7 @@ describe("reorder agent (agent/reorder.ts)", () => {
           { warehouse, clock: createFixedClock(NOW_ISO) },
           { businessTimezone: BUSINESS_TIMEZONE, storeId: "store_nope" },
         ),
-      ).rejects.toThrow(/Unknown store_id/);
+      ).rejects.toThrow(/Unknown store_id: "store_nope"\. (Registered store ids|No stores)/);
     });
 
     it("groups by store and sorts by suggested qty descending", async () => {
