@@ -65,21 +65,41 @@ jobs:
     # (`test (macos-latest, node 20)` etc.) are the same for both events. The test steps and their
     # time limits are the same on both runners.
     runs-on: ${{ github.event_name == 'pull_request' && matrix.os == 'macos-latest' && 'macos-26-intel' || matrix.os }}
+    # What failed, one key per combination (equal keys would overwrite each other). Read by the
+    # main-failure job.
+    outputs:
+      ubuntu_latest_20: ${{ steps.failure.outputs.ubuntu_latest_20 }}
+      ubuntu_latest_22: ${{ steps.failure.outputs.ubuntu_latest_22 }}
+      macos_latest_20: ${{ steps.failure.outputs.macos_latest_20 }}
+      macos_latest_22: ${{ steps.failure.outputs.macos_latest_22 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm run format:check
+      # The ids are the step names that scripts/ciFailure.mjs reports.
+      - id: install
+        run: npm ci
+      - id: typecheck
+        run: npm run typecheck
+      - id: lint
+        run: npm run lint
+      - id: format
+        run: npm run format:check
       # macOS runners are the slow, tight ones of the matrix (3 CPUs, 7 GB) and are where this step's
       # job has failed while ubuntu passed. Running the test files one at a time lowers peak memory
       # and CPU contention between PGlite instances. A mitigation: the cause was not confirmed.
-      - run: npm run test -- ${{ matrix.os == 'macos-latest' && '--maxWorkers=1' || '' }}
+      # `default` and `github-actions` are what Vitest uses by itself here; `json` is for ciFailure.mjs.
+      - id: test
+        run: >-
+          npm run test -- ${{ matrix.os == 'macos-latest' && '--maxWorkers=1' || '' }}
+          --reporter=default --reporter=github-actions --reporter=json
+          --outputFile.json="$RUNNER_TEMP/test-results.json"
       - name: verify:pack (OPS-006 — clean tarball install smoke)
+        id: verify_pack
+        # bash: with pipefail, so that `tee` does not hide a failure.
+        shell: bash
         # `--audit-unavailable=warn` (2026-09-04, decision delegated by the user): step 6's tarball
         # `npm audit` passes with a warning **only when it could not obtain a valid report** —
         # unapproved vulnerabilities and expired exceptions still fail. Added because an npm advisory
@@ -88,7 +108,26 @@ jobs:
         # (`prepublishOnly` → `npm run verify:pack`, no flag = fail) stays fail-closed, so nothing is
         # published without a valid audit. Rationale and safety argument: module comment in
         # src/core/tarballAuditPolicy.ts.
-        run: npm run verify:pack -- --audit-unavailable=warn
+        run: npm run verify:pack -- --audit-unavailable=warn 2>&1 | tee "$RUNNER_TEMP/verify-pack.log"
+      - name: Report what failed
+        id: failure
+        if: failure() || cancelled()
+        env:
+          STEPS: ${{ toJSON(steps) }}
+          OUTPUT_KEY: ${{ matrix.os == 'macos-latest' && 'macos_latest' || 'ubuntu_latest' }}_${{ matrix.node }}
+        run: node scripts/ciFailure.mjs
+
+  # Repeats the reason of a failed `test` job in a job **name**: whoever is told only the names of the
+  # failed checks can act on it without opening the logs. Runs on main only, where nothing is waiting
+  # for it; on pull requests it shows up as skipped and the required checks stay as they are.
+  main-failure:
+    name: "main failure: ${{ needs.test.outputs.ubuntu_latest_20 }} ${{ needs.test.outputs.ubuntu_latest_22 }} ${{ needs.test.outputs.macos_latest_20 }} ${{ needs.test.outputs.macos_latest_22 }} (empty = no report, e.g. runner lost)"
+    needs: test
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.test.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: exit 1
 
   # The Windows host id of the file lock (src/adapters/hostId.ts) comes from a real PowerShell query
   # that no other job can run. Only that test file: the rest of the suite is unverified on Windows.

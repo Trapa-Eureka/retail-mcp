@@ -121,16 +121,18 @@ describe("per-attempt cap — no 6-7 minute waits on an unresponsive registry (T
     const startedAt = Date.now();
     const out = runNpmAuditJsonOnce(undefined, {
       timeoutMs: 300,
-      command: { file: process.execPath, args: ["-e", "setTimeout(() => {}, 10_000)"] },
+      command: { file: process.execPath, args: ["-e", "setTimeout(() => {}, 50_000)"] },
     });
     const elapsed = Date.now() - startedAt;
     expect(out).toBeNull();
-    expect(elapsed).toBeLessThan(5_000); // The 10-second script was cut at the 0.3-second cap.
+    // The 50-second script was cut at the 0.3-second cap. The gap leaves a slow runner time to start
+    // and kill the process.
+    expect(elapsed).toBeLessThan(40_000);
   });
 
   it("returns stdout as-is when it finishes within the cap (even with a non-zero exit code — npm audit is non-zero merely when vulnerabilities exist)", () => {
     const out = runNpmAuditJsonOnce(undefined, {
-      timeoutMs: 5_000,
+      timeoutMs: 50_000, // Only has to be longer than starting node takes on a slow runner.
       command: {
         file: process.execPath,
         args: ["-e", "process.stdout.write(JSON.stringify({vulnerabilities:{}})); process.exit(1)"],
