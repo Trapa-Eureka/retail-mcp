@@ -121,7 +121,7 @@ NODE="$(command -v node)" && CMD="$(command -v retail-mcp-scan)" &&
 crontab - && crontab -l || echo "NOT registered. Run this in the terminal where retail-mcp-scan works."
 ```
 
-It ends by listing everything that is registered; your other cron jobs stay as they are. Running it again replaces every scan line of `~/retail-mcp` (including ones you added by hand or commented out) with this one, so there is never a duplicate. To change the time, edit `0 7` (minute, then hour) and run it again. If you use a folder other than `~/retail-mcp`, change it everywhere in the block and in the removal command.
+It ends by listing everything that is registered; your other cron jobs stay as they are. Running it again replaces every line that contains `cd ~/retail-mcp && ` followed by `retail-mcp-scan` and `--confirm` (also ones you added by hand or commented out) with this one, so it never adds a duplicate. A line written differently, for example with the full path of the folder instead of `~`, stays, so delete it yourself. To change the time, edit `0 7` (minute, then hour) and run it again. If you use a folder other than `~/retail-mcp`, change it everywhere in the block and in the removal command.
 
 **To stop the daily run**, remove that line. Other cron jobs stay:
 
@@ -250,7 +250,7 @@ This path syncs sales and inventory from the POS API and sends reorder suggestio
 2. For the first live send, switch to `SEND_MODE=live`, then have **a human run** `retail-mcp-reorder --sync --confirm` (repository: `npm run agent:reorder -- --sync --confirm`) once, confirm arrival, and only then register it with the scheduler.
 3. Check before sending: that `BUSINESS_TIMEZONE` is the store's actual timezone (the basis for all period calculations; DB storage is UTC), and that each `last_synced_at` from `sync_status` is recent (stale threshold 24 hours; `STALE_THRESHOLD_HOURS` changes it for the MCP query tools only, not for `retail-mcp-reorder`).
 
-To run it every Monday at 07:00, run this in the terminal where `retail-mcp-reorder` works. It keeps your other cron jobs and never adds a second reorder line (cron cannot find `node` by name, hence the full paths — see step 6 above):
+To run it every Monday at 07:00, run this in the terminal where `retail-mcp-reorder` works. It keeps your other cron jobs, and running it again does not add a second copy of the line (cron cannot find `node` by name, hence the full paths — see step 6 above):
 
 ```bash
 NODE="$(command -v node)" && CMD="$(command -v retail-mcp-reorder)" &&
@@ -296,7 +296,7 @@ With macOS `launchd` instead, save the file below as `~/Library/LaunchAgents/com
 
 ## Operations Details
 
-**Supported environments**: Node.js 20 or later. CI verifies typecheck/lint/format/test and a fresh-install of the published tarball (`verify:pack`) on every PR on `ubuntu-latest`·`macos-latest` × Node 20·22. **Windows has not been verified** — the `ps -o lstart=` used by the file lock's PID-reuse mitigation is POSIX-only, so on Windows it falls back to a PID-only decision without that auxiliary signal (not an error). The one part CI does run on Windows is the file lock's machine identifier.
+**Supported environments**: Node.js 20 or later. CI verifies typecheck/lint/format/test and a fresh-install of the published tarball (`verify:pack`) on every PR and every push to `main`, on Ubuntu and macOS × Node 20·22. Ubuntu runs on `ubuntu-latest`; the macOS checks run on an Intel Mac (`macos-26-intel`) for a PR and on `macos-latest` for a push to `main`. **Windows has not been verified** — the `ps -o lstart=` used by the file lock's PID-reuse mitigation is POSIX-only, so on Windows it falls back to a PID-only decision without that auxiliary signal (not an error). The one part CI does run on Windows is the file lock's machine identifier.
 
 **File lock recovery**: If another process has the same embedded data directory open, startup is refused with `FileLockBusyError` (the message includes the owning PID and the action to take). If that process has died, the next startup reclaims the stale lock automatically (if the network changed in between, this works on a physical Mac, and on Linux and Windows only until the next reboot, and on Windows a correction of the system clock can end it sooner). There are two cases that need human intervention — **a lock created by another host** (e.g. a network-shared directory, where liveness cannot be checked from this machine) and **a lock with no owning-host information** (e.g. a file created by another tool). Neither is reclaimed automatically; confirm that no retail-mcp is running on any host, then **only delete** `{data directory}.lock` (do not edit or replace; if the error names `{data directory}.lock.reclaim`, delete that file the same way). If you delete the lock of a live process, there is a short window in which that process, on exit, may delete the new owner's lock — a residual risk that cannot be fully prevented in code because POSIX has no "delete only if the contents match" (`docs/DESIGN.md` §12.8), and one that does not arise if the convention is followed.
 
