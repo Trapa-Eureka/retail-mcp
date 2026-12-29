@@ -6,6 +6,10 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-29
+
+Small fixes to error messages and to what happens when a send fails, and simpler cron setup in the README. File formats and settings are unchanged.
+
 ### Changed
 
 - The README registers the daily scan and the weekly reorder run in cron with one command each, without opening an editor, and gives a command to remove them. Other cron jobs are kept, and registering again replaces the line instead of adding another.
@@ -16,7 +20,7 @@ For the implementation/test evidence behind each entry, see the corresponding ta
 - `inventory_status` rejects inputs it does not have (for example `sku` or `product`) with an error that names the accepted ones. It used to ignore them and return every item.
 - Errors in an SCM receipts CSV give the line of the file, not the position of the data row (the first data row is line 2, not row 1).
 - CSV format errors (wrong column count, bad or unclosed quote) no longer give a line number that is too high when a quoted value contains a CRLF line break.
-- A run whose email send fails prints its `run_id` with how to retry, and writes a `send_failed` log line. The id used to be only in the `agent_send_log` table.
+- A run whose email send fails prints its `run_id` with what to do next, and writes a `send_failed` log line. The id used to be only in the `agent_send_log` table.
 - A `retail-mcp-reorder` preview (dry-run) no longer requires `RESEND_API_KEY`/`MAIL_FROM`.
 - Repository only: the `npm run migrate` error for a missing `DATABASE_URL` no longer says to add it to `.env`, which that script does not read.
 
