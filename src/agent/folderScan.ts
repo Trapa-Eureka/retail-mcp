@@ -57,6 +57,7 @@ import type {
   PurchaseReceiptRow,
   SalesAgg,
   SalesPeriodAggRow,
+  SendResult,
   StoreRow,
   Warehouse,
 } from "../core/types.js";
@@ -73,7 +74,7 @@ import {
 import { createResendEmailProvider } from "../adapters/resendProvider.js";
 import { logStructured } from "../adapters/structuredLog.js";
 import { DEFAULT_FAILURE_STATE_PATH, notifyScanFailure } from "./scanFailureNotice.js";
-import { reportSendFailure } from "./sendFailureReport.js";
+import { reportSendFailure, tryRecord } from "./sendFailureReport.js";
 import { createProviderFor } from "./sendProvider.js";
 import { enforceSameRunRetryPolicy } from "./sendRetryGate.js";
 import { createSystemClock } from "../adapters/systemClock.js";
@@ -1023,9 +1024,18 @@ async function scanFolder(
   });
   progress.reportStarted = true;
 
-  let accepted = false;
+  const record = {
+    runId,
+    sentAt: now,
+    recipient,
+    subject,
+    suggestionCount: issueCount,
+    dryRun: false,
+  };
+
+  let sendResult: SendResult;
   try {
-    const sendResult = await deps.notificationProvider.send({
+    sendResult = await deps.notificationProvider.send({
       to: recipient,
       subject,
       text: reportText,
@@ -1034,59 +1044,69 @@ async function scanFolder(
       // duplicate is actually sent.
       idempotencyKey: runId,
     });
-    accepted = true;
-    await deps.warehouse.logAgentSend({
-      runId,
-      sentAt: now,
-      status: "sent",
-      recipient,
-      subject,
-      suggestionCount: issueCount,
-      messageId: sendResult.messageId,
-      dryRun: false,
-      errorCode: null,
-    });
-    await persistDigestWatermark(deps.warehouse, digestResource, contentHash, now);
-    return {
-      runId,
-      status: "sent",
-      sourceFile,
-      scannedAt: now,
-      itemCount,
-      alertCount: alerts.length,
-      alerts,
-      snapshotPath,
-      sent: true,
-      messageId: sendResult.messageId,
-      reconciliation,
-      negativeStock,
-      scmStatus,
-    };
   } catch (err) {
     // Before the log write below: it can fail too (database down), and the run_id must survive.
     reportSendFailure({
       command: "retail-mcp-scan",
       runId,
-      accepted,
+      accepted: false,
       ambiguous: isAmbiguousSendError(err),
       dedupeTtlMs: deps.notificationProvider.dedupeTtlMs,
     });
-    await deps.warehouse.logAgentSend({
-      runId,
-      sentAt: now,
-      // OPS-004 — a failure where it is "unknown whether it was sent", such as a timeout, is
-      // recorded as unknown, distinct from failed (persistDigestWatermark is not called either —
-      // like the existing failure path, the next run must be able to retry immediately).
-      status: isAmbiguousSendError(err) ? "unknown" : "failed",
-      recipient,
-      subject,
-      suggestionCount: issueCount,
-      messageId: null,
-      dryRun: false,
-      errorCode: errorCodeOf(err),
-    });
+    await tryRecord("the failed send in the send log", () =>
+      deps.warehouse.logAgentSend({
+        ...record,
+        // OPS-004 — a failure where it is "unknown whether it was sent", such as a timeout, is
+        // recorded as unknown, distinct from failed (persistDigestWatermark is not called either —
+        // like the existing failure path, the next run must be able to retry immediately).
+        status: isAmbiguousSendError(err) ? "unknown" : "failed",
+        messageId: null,
+        errorCode: errorCodeOf(err),
+      }),
+    );
     throw err;
   }
+
+  // The email is accepted: never log it as failed. If this write fails the row stays 'sending',
+  // which sendRetryGate.ts already treats as "result unknown".
+  const logFailure = await tryRecord("the accepted email in the send log", () =>
+    deps.warehouse.logAgentSend({
+      ...record,
+      status: "sent",
+      messageId: sendResult.messageId,
+      errorCode: null,
+    }),
+  );
+  // Written even when the log above failed: it is what stops the next run from emailing again.
+  const watermarkFailure = await tryRecord("the daily digest watermark", () =>
+    persistDigestWatermark(deps.warehouse, digestResource, contentHash, now),
+  );
+  const failure = logFailure ?? watermarkFailure;
+  if (failure) {
+    reportSendFailure({
+      command: "retail-mcp-scan",
+      runId,
+      accepted: true,
+      ambiguous: false,
+      dedupeTtlMs: deps.notificationProvider.dedupeTtlMs,
+    });
+    throw failure.error;
+  }
+  return {
+    runId,
+    status: "sent",
+    sourceFile,
+    scannedAt: now,
+    itemCount,
+    alertCount: alerts.length,
+    alerts,
+    snapshotPath,
+    sent: true,
+    messageId: sendResult.messageId,
+    reconciliation,
+    negativeStock,
+    scmStatus,
+  };
 }
 
 // ── HQ consolidated mode (SPEC §12 "multi-store head-office consolidated view", TASKS T20) ─────
