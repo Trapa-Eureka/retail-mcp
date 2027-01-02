@@ -1,10 +1,30 @@
 /**
- * Puts the run_id of a failed send on screen (stderr) and in the structured log (stdout), so a
+ * What both send agents do when a send, or the bookkeeping around it, fails.
+ *
+ * `reportSendFailure` puts the run_id of a failed send on screen (stderr) and in the structured log (stdout), so a
  * person can retry with `--run-id` — shared by `agent/reorder.ts` and `agent/folderScan.ts`.
  * The error itself is rethrown by the caller and printed by the CLI.
  */
 import { logStructured } from "../adapters/structuredLog.js";
+import { describeError } from "../core/describeError.js";
 import { DEDUPE_SAFETY_MARGIN_MS } from "../core/sendRetryPolicy.js";
+
+/**
+ * Runs one bookkeeping write that follows a send attempt. Its failure is printed and returned
+ * instead of thrown, so it cannot replace the send error or skip the writes after it.
+ */
+export async function tryRecord(
+  what: string,
+  write: () => Promise<void>,
+): Promise<{ error: unknown } | null> {
+  try {
+    await write();
+    return null;
+  } catch (error) {
+    console.error(`Could not record ${what}: ${describeError(error)}`);
+    return { error };
+  }
+}
 
 export interface SendFailure {
   command: "retail-mcp-reorder" | "retail-mcp-scan";
@@ -28,7 +48,7 @@ export function reportSendFailure(failure: SendFailure): void {
   if (accepted) {
     advice =
       "The email was accepted by the provider, but a later step failed. Do not run it again to " +
-      "resend; a later scheduled run may send the same content once more.";
+      "resend; a later scheduled run may send the same content again.";
   } else if (ambiguous) {
     advice =
       "It is unknown whether the email went out. Check the provider dashboard; if it did not, " +

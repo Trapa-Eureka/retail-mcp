@@ -36,6 +36,7 @@ import type {
   ReorderLineItem,
   ReorderReport,
   ReorderStoreSection,
+  SendResult,
   Summarizer,
   Warehouse,
 } from "../core/types.js";
@@ -51,7 +52,7 @@ import {
 } from "../adapters/warehouseFactory.js";
 import { unknownStoreMessage } from "../core/unknownStore.js";
 import { syncAll } from "../etl/sync.js";
-import { reportSendFailure } from "./sendFailureReport.js";
+import { reportSendFailure, tryRecord } from "./sendFailureReport.js";
 import { createProviderFor } from "./sendProvider.js";
 import { enforceSameRunRetryPolicy } from "./sendRetryGate.js";
 
@@ -424,9 +425,17 @@ export async function runReorderAgent(
     errorCode: null,
   });
 
-  let accepted = false;
+  const record = {
+    runId,
+    recipient,
+    subject,
+    suggestionCount,
+    dryRun: false,
+  };
+
+  let result: SendResult;
   try {
-    const result = await deps.notificationProvider.send({
+    result = await deps.notificationProvider.send({
       to: recipient,
       subject,
       text: reportText,
@@ -435,50 +444,58 @@ export async function runReorderAgent(
       // with the same runId does not cause a duplicate send (see resendProvider.ts docs).
       idempotencyKey: runId,
     });
-    accepted = true;
-    await deps.warehouse.logAgentSend({
-      runId,
-      sentAt: deps.clock.now(),
-      status: "sent",
-      recipient,
-      subject,
-      suggestionCount,
-      messageId: result.messageId,
-      dryRun: false,
-      errorCode: null,
-    });
-    return {
-      runId,
-      status: "sent",
-      suggestionCount,
-      report,
-      summary,
-      reportText,
-      sent: true,
-      messageId: result.messageId,
-    };
   } catch (err) {
     // Before the log write below: it can fail too (database down), and the run_id must survive.
     reportSendFailure({
       command: "retail-mcp-reorder",
       runId,
-      accepted,
+      accepted: false,
       ambiguous: isAmbiguousSendError(err),
       dedupeTtlMs: deps.notificationProvider.dedupeTtlMs,
     });
-    await deps.warehouse.logAgentSend({
-      runId,
-      sentAt: deps.clock.now(),
-      status: isAmbiguousSendError(err) ? "unknown" : "failed",
-      recipient,
-      subject,
-      suggestionCount,
-      messageId: null,
-      dryRun: false,
-      errorCode: errorCodeOf(err),
-    });
+    await tryRecord("the failed send in the send log", () =>
+      deps.warehouse.logAgentSend({
+        ...record,
+        sentAt: deps.clock.now(),
+        status: isAmbiguousSendError(err) ? "unknown" : "failed",
+        messageId: null,
+        errorCode: errorCodeOf(err),
+      }),
+    );
     throw err;
   }
+
+  // The email is accepted: never log it as failed. If this write fails the row stays 'sending',
+  // which sendRetryGate.ts already treats as "result unknown".
+  const logFailure = await tryRecord("the accepted email in the send log", () =>
+    deps.warehouse.logAgentSend({
+      ...record,
+      sentAt: deps.clock.now(),
+      status: "sent",
+      messageId: result.messageId,
+      errorCode: null,
+    }),
+  );
+  if (logFailure) {
+    reportSendFailure({
+      command: "retail-mcp-reorder",
+      runId,
+      accepted: true,
+      ambiguous: false,
+      dedupeTtlMs: deps.notificationProvider.dedupeTtlMs,
+    });
+    throw logFailure.error;
+  }
+  return {
+    runId,
+    status: "sent",
+    suggestionCount,
+    report,
+    summary,
+    reportText,
+    sent: true,
+    messageId: result.messageId,
+  };
 }
 
 // ── CLI entry point (assembly only — the logic is in the two functions above) ──────────

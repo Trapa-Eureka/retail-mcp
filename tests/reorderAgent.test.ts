@@ -408,6 +408,56 @@ describe("reorder agent (agent/reorder.ts)", () => {
     });
   });
 
+  describe("a failure while recording the send result", () => {
+    const opts = {
+      businessTimezone: BUSINESS_TIMEZONE,
+      sendMode: "live" as const,
+      confirm: true,
+      recipient: "owner@example.com",
+    };
+
+    function failingToLog(status: string): Warehouse {
+      return {
+        ...warehouse,
+        logAgentSend: (entry) =>
+          entry.status === status
+            ? Promise.reject(new Error("database is down"))
+            : warehouse.logAgentSend(entry),
+      };
+    }
+
+    async function statuses(): Promise<string[]> {
+      const { rows } = await db.query<{ status: string }>("select status from agent_send_log");
+      return rows.map((r) => r.status);
+    }
+
+    it("leaves an accepted email's reservation as sending instead of logging it as failed", async () => {
+      await seedSalesAndStock(warehouse);
+      const notificationProvider = createMockNotificationProvider();
+
+      await expect(
+        runReorderAgent(makeDeps({ warehouse: failingToLog("sent"), notificationProvider }), opts),
+      ).rejects.toThrow("database is down");
+
+      expect(notificationProvider.sent).toHaveLength(1);
+      expect(await statuses()).toEqual(["sending"]);
+    });
+
+    it("keeps the send error when the failed status cannot be logged either", async () => {
+      await seedSalesAndStock(warehouse);
+      const notificationProvider = createMockNotificationProvider({
+        failFor: ["owner@example.com"],
+      });
+
+      await expect(
+        runReorderAgent(
+          makeDeps({ warehouse: failingToLog("failed"), notificationProvider }),
+          opts,
+        ),
+      ).rejects.toThrow(/owner@example\.com/);
+    });
+  });
+
   describe("same run_id retry — provider dedupe TTL state machine (second adversarial review SR2-MAIL-003)", () => {
     // Computed relative to NOW_ISO (2026-09-01T09:00:00Z) — with fixed strings the inside/outside
     // TTL judgement would silently flip if NOW_ISO changed (same reason as folderScan.test.ts).

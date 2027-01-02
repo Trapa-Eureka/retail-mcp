@@ -1000,6 +1000,98 @@ describe("runFolderScan — daily digest (DATA-003, TASKS T31)", () => {
     expect(rows[0]?.status).toBe("unknown");
   });
 
+  describe("a failure while recording the send result", () => {
+    const DB_DOWN = "database is down (simulated)";
+    const liveOpts = () => ({
+      watchDir,
+      snapshotDir,
+      sendMode: "live" as const,
+      confirm: true,
+      recipient: "owner@example.com",
+      runId: "run-record-fail",
+    });
+
+    /** Fails the chosen writes only; reads and the other writes reach the real database. */
+    function breaking(warehouse: Warehouse, broken: { log?: string[]; digest?: true }): Warehouse {
+      return {
+        ...warehouse,
+        logAgentSend: (e) =>
+          broken.log?.includes(e.status)
+            ? Promise.reject(new Error(DB_DOWN))
+            : warehouse.logAgentSend(e),
+        setCursor: (resource, value, syncedAt) =>
+          broken.digest && resource.startsWith("csv_branch_digest:")
+            ? Promise.reject(new Error(DB_DOWN))
+            : warehouse.setCursor(resource, value, syncedAt),
+      };
+    }
+
+    async function statuses(db: PGlite): Promise<string[]> {
+      const { rows } = await db.query<{ status: string }>(
+        "select status from agent_send_log order by id asc",
+      );
+      return rows.map((r) => r.status);
+    }
+
+    beforeEach(async () => {
+      await writeFile(join(watchDir, "inventory.csv"), HAPPY_CSV, "utf8");
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.spyOn(console, "log").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it.each([
+      { name: "the sent log", broken: { log: ["sent"] }, left: "sending", again: "unchanged" },
+      {
+        name: "the digest watermark",
+        broken: { digest: true as const },
+        left: "sent",
+        again: "sent",
+      },
+    ])(
+      "when $name cannot be written, keeps the original error and never logs the email as failed",
+      async ({ broken, left, again }) => {
+        const { db, warehouse } = await makeWarehouse();
+        const notificationProvider = createMockNotificationProvider();
+        const clock = createFixedClock(NOW_ISO);
+
+        await expect(
+          runFolderScan(
+            { warehouse: breaking(warehouse, broken), clock, notificationProvider },
+            liveOpts(),
+          ),
+        ).rejects.toThrow(DB_DOWN);
+        expect(notificationProvider.sent).toHaveLength(1);
+        expect(await statuses(db)).toEqual([left]);
+
+        // A lost sent log must not also lose the watermark, which is what stops a second email.
+        const { runId: _unused, ...nextOpts } = liveOpts();
+        const next = await runFolderScan({ warehouse, clock, notificationProvider }, nextOpts);
+        expect(next.status).toBe(again);
+      },
+    );
+
+    it("keeps the send error when the failed status cannot be logged either", async () => {
+      const { warehouse } = await makeWarehouse();
+
+      await expect(
+        runFolderScan(
+          {
+            warehouse: breaking(warehouse, { log: ["failed"] }),
+            clock: createFixedClock(NOW_ISO),
+            notificationProvider: createMockNotificationProvider({
+              failFor: ["owner@example.com"],
+            }),
+          },
+          liveOpts(),
+        ),
+      ).rejects.toThrow(/owner@example\.com/);
+    });
+  });
+
   describe("same run_id retry — provider dedupe TTL (second adversarial review SR2-MAIL-003, same gate as reorder.ts)", () => {
     const ambiguousProvider = {
       channel: "email" as const,
